@@ -1,0 +1,60 @@
+name: Publish APK Release
+
+on:
+  push:
+    tags:
+      - 'v*-llama-*'
+
+permissions:
+  contents: write
+  actions: read
+
+jobs:
+  publish-apk:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Download built Android APK artifact
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          set -euo pipefail
+          mkdir -p release-assets
+          gh run download 52454082375 \
+            -R "${GITHUB_REPOSITORY}" \
+            -n android-release-apk \
+            -n payload-report \
+            -D release-assets
+          cp release-assets/android-release-apk/app-prod-release.apk \
+            "release-assets/PocketPal-${GITHUB_REF_NAME}.apk"
+          ls -lh release-assets
+
+      - name: Publish GitHub Release
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          set -euo pipefail
+          TAG="${GITHUB_REF_NAME}"
+          NOTES_FILE="release-assets/notes.md"
+          cat > "$NOTES_FILE" <<'EOF'
+          ## What's New
+          - **llama.rn `0.13.1` (`llama.cpp b13679`)**: Upgraded from `0.13.0-rc.11`, rebased `patches/llama.rn+0.13.1.patch`, added `clef2`/`hy_v4_flash` lazy tensor metadata (`GGUF_METADATA_VERSION = 5`), and aligned iOS Metal kernels.
+          - **Android Vulkan GPU Backend**: Built from source with `ORG_GRADLE_PROJECT_rnllamaVulkan=true`, runtime `shaderc` compilation, Android Vulkan 1.2 driver version guard, hardware capability detection (`DeviceInfoCard`), and `SettingsScreen` selection.
+          - **Full `llama.cpp` Parameter Control**: Exposed context init parameters (version `2.5`), speculative decoding overrides, and completion/sampling/DRY/limits/reasoning/grammar parameters (version `5`) via `SettingsScreen` and generation sheets.
+          - **GPU & NPU Flash Attention**: Enabled `auto`/`on`/`off` Flash Attention on Android OpenCL GPU (`Q8_0`/`Q4_0` V cache) and Qualcomm Hexagon NPU (`Q8_0` V cache) alongside Metal and Vulkan, keeping conservative `'off'` defaults and resetting incompatible V cache to `F16` on device switch.
+
+          ## Build & Verification ([CI Run 52454082375](https://github.com/RaNesthk/pocketpal-ai/actions/runs/52454082375))
+          - `build-and-test` (`validate-l10n`, `verify-fonts`, `lint`, `typecheck`, Jest with coverage): **passed**
+          - `perf`: **passed**
+          - `build-android` (from-source `llama.rn 0.13.1` + Hexagon SDK + OpenCL + Vulkan, DCE check, Plus store gate): **passed**
+            - Payload report: `arm64-v8a` 14/14 libraries & 5/5 HTP assets, `x86_64` 4/4 libraries, zero extras; `ggml_backend_hexagon_reg`, `ggml_backend_is_hexagon`, `ggml_backend_vk_reg`, `rnllama_patch_abort_v4`, and `rnllama_jsi_patch_ownership_v4` all present.
+          - `build-ios`: **cancelled** by GitHub Actions hosted `macos-26` arm64 runner capacity before running any steps (rerun queued).
+
+          > **Note**: This prerelease APK (`PocketPal-v1.25.1-llama-b13679.apk`, ~345 MB) is built from `feat/llama-cpp-update-full-params-vulkan` (`b20c30d`) and signed with the CI keystore from `RaNesthk/pocketpal-ai` (cannot upgrade in-place over Play Store or upstream signed installs).
+          EOF
+          gh release create "$TAG" \
+            "release-assets/PocketPal-${TAG}.apk" \
+            "release-assets/payload-report/payload-report.txt" \
+            -R "${GITHUB_REPOSITORY}" \
+            --prerelease \
+            --title "${TAG} (Vulkan GPU + Full Params + GPU/NPU Flash Attention)" \
+            --notes-file "$NOTES_FILE"
