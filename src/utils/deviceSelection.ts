@@ -10,7 +10,7 @@ import {getBackendDevicesInfo, NativeBackendDeviceInfo} from 'llama.rn';
  * Device option for UI selection
  */
 export interface DeviceOption {
-  id: 'auto' | 'gpu' | 'hexagon' | 'cpu';
+  id: 'auto' | 'gpu' | 'vulkan' | 'hexagon' | 'cpu';
   label: string;
   description: string;
   devices?: string[]; // undefined for auto-select or CPU
@@ -38,11 +38,29 @@ export async function getAvailableDevices(): Promise<
   }
 }
 
+export function isVulkanDevice(device: NativeBackendDeviceInfo): boolean {
+  return (
+    device.backend?.toLowerCase() === 'vulkan' ||
+    device.deviceName?.toLowerCase().startsWith('vulkan') === true
+  );
+}
+
+export function isOpenCLDevice(device: NativeBackendDeviceInfo): boolean {
+  return (
+    !isVulkanDevice(device) &&
+    (device.backend?.toLowerCase() === 'opencl' || device.type === 'gpu')
+  );
+}
+
 function selectHexagonDevice(devices: NativeBackendDeviceInfo[]) {
   return devices.find(
     device =>
       device.deviceName?.startsWith('HTP') && !/[*?]/.test(device.deviceName),
   );
+}
+
+function selectVulkanDevice(devices: NativeBackendDeviceInfo[]) {
+  return devices.find(device => isVulkanDevice(device) && !!device.deviceName);
 }
 
 export async function resolveDeviceSelection(selection: {
@@ -59,10 +77,18 @@ export async function resolveDeviceSelection(selection: {
   ) {
     return {devices: ['CPU'], n_gpu_layers: 0};
   }
-  if (
-    Platform.OS !== 'android' ||
-    !snapshot.devices?.some(name => name.startsWith('HTP'))
-  ) {
+  if (Platform.OS !== 'android') {
+    return snapshot;
+  }
+
+  if (snapshot.devices?.some(name => name.toLowerCase().startsWith('vulkan'))) {
+    const device = selectVulkanDevice(await getAvailableDevices());
+    return device
+      ? {...snapshot, devices: [device.deviceName]}
+      : {devices: ['CPU'], n_gpu_layers: 0};
+  }
+
+  if (!snapshot.devices?.some(name => name.startsWith('HTP'))) {
     return snapshot;
   }
 
@@ -128,7 +154,8 @@ export async function getDeviceOptions(): Promise<DeviceOption[]> {
   // Android: Build options based on available devices
   const devices = await getAvailableDevices();
   const hexagonDevice = selectHexagonDevice(devices);
-  const gpuDev = devices.find(d => d.type === 'gpu');
+  const openclDev = devices.find(isOpenCLDevice);
+  const vulkanDev = selectVulkanDevice(devices);
 
   // Option 1: CPU (always available, recommended for reliability)
   // CPU supports all flash attention types
@@ -145,26 +172,45 @@ export async function getDeviceOptions(): Promise<DeviceOption[]> {
   });
 
   // Option 2: GPU/OpenCL (if available)
-  if (gpuDev) {
-    // According to FLASH_ATTN.md Matrix 1: OpenCL only supports 'off' flash attention
+  if (openclDev) {
+    // llama.cpp b13679 compiles GGML_OP_FLASH_ATTN_EXT for OpenCL (F16/F32/Q8_0/Q4_0 KV).
+    // Keep 'off' as the conservative default while allowing users to opt into 'auto' or 'on'.
     options.push({
       id: 'gpu',
       label: `GPU (OpenCL)`,
       description: 'OpenCL GPU acceleration (Only for Q4_0/Q6_K models)',
-      devices: [gpuDev.deviceName!],
+      devices: [openclDev.deviceName!],
       n_gpu_layers: 99,
-      default_flash_attn_type: 'off', // Required for OpenCL
-      valid_flash_attn_types: ['off'], // OpenCL only supports 'off'
+      default_flash_attn_type: 'off',
+      valid_flash_attn_types: ['auto', 'on', 'off'],
       tag: 'Fastest',
       platform: 'android',
-      deviceInfo: gpuDev,
+      deviceInfo: openclDev,
     });
   }
 
-  // Option 3: Hexagon (if available)
+  // Option 3: GPU/Vulkan (if available)
+  if (vulkanDev) {
+    options.push({
+      id: 'vulkan',
+      label: 'GPU (Vulkan)',
+      description:
+        'Vulkan GPU acceleration (Supports all quantizations, experimental)',
+      devices: [vulkanDev.deviceName],
+      n_gpu_layers: 99,
+      default_flash_attn_type: 'auto',
+      valid_flash_attn_types: ['auto', 'on', 'off'],
+      tag: 'Experimental',
+      experimental: true,
+      platform: 'android',
+      deviceInfo: vulkanDev,
+    });
+  }
+
+  // Option 4: Hexagon (if available)
   if (hexagonDevice) {
-    // Hexagon varies, but 'off' is safest
-    // Conservative: only allow 'off' to avoid runtime errors
+    // Hexagon HTP supports HVX/HMX flash attention (F16/Q8_0 KV in llama.cpp b13679).
+    // Keep 'off' as the conservative default while allowing users to opt into 'auto' or 'on'.
     options.push({
       id: 'hexagon',
       label: 'Hexagon',
@@ -172,7 +218,7 @@ export async function getDeviceOptions(): Promise<DeviceOption[]> {
       devices: [hexagonDevice.deviceName],
       n_gpu_layers: 99,
       default_flash_attn_type: 'off',
-      valid_flash_attn_types: ['off'], // Conservative: only 'off' is guaranteed safe
+      valid_flash_attn_types: ['auto', 'on', 'off'],
       tag: 'Experimental',
       experimental: true,
       platform: 'android',
@@ -270,6 +316,11 @@ export function validateModelQuantizationForDevice(
       }
     }
 
+    // Vulkan: All quantizations supported
+    if (deviceOption.id === 'vulkan') {
+      return {valid: true};
+    }
+
     // Hexagon: All quantizations supported
     // CPU: All quantizations supported
   }
@@ -310,18 +361,28 @@ export async function isHexagonAvailable(): Promise<boolean> {
 }
 
 /**
- * Check if GPU (OpenCL) is available on this device
+ * Check if Vulkan GPU is available on this device
+ */
+export async function isVulkanAvailable(): Promise<boolean> {
+  const devices = await getAvailableDevices();
+  return devices.some(isVulkanDevice);
+}
+
+/**
+ * Check if GPU (OpenCL or Vulkan) is available on this device
  */
 export async function isGpuAvailable(): Promise<boolean> {
   const devices = await getAvailableDevices();
-  return devices.some(d => d.type === 'gpu');
+  return devices.some(
+    d => d.type === 'gpu' || d.type === 'igpu' || isVulkanDevice(d),
+  );
 }
 
 /**
  * Get recommended device option ID based on platform and availability
  */
 export async function getRecommendedDeviceId(): Promise<
-  'auto' | 'gpu' | 'hexagon' | 'cpu'
+  'auto' | 'gpu' | 'vulkan' | 'hexagon' | 'cpu'
 > {
   // iOS: Always auto (Metal)
   if (Platform.OS === 'ios') {

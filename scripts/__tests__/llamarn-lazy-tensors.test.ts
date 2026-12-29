@@ -177,12 +177,29 @@ function scanLazyPairs(tree: VendorTree): LazyScan {
         errors.push(`${at}: llama_model_${className} has no factory case`);
         continue;
       }
-      for (const subclass of topLevelSubclasses(tree.modelsHeader, className)) {
-        errors.push(
-          `${at}: llama_model_${subclass} inherits lazy tensors from llama_model_${className}`,
-        );
-      }
       const tensorName = `${tensorNames.get(tensor[1])}.${tensor[2]}`;
+      for (const subclass of topLevelSubclasses(tree.modelsHeader, className)) {
+        const subIds = archIds.get(subclass) ?? [];
+        const delegates = Object.values(tree.sources).some(src =>
+          new RegExp(
+            `\\bllama_model_${subclass}::load_arch_tensors\\s*\\([^)]*\\)\\s*\\{[\\s\\S]*?\\bllama_model_${className}::load_arch_tensors\\s*\\(`,
+          ).test(src),
+        );
+        if (subIds.length > 0 && delegates) {
+          for (const id of subIds) {
+            const arch = archNames.get(id);
+            if (!arch) {
+              errors.push(`${at}: LLM_ARCH_${id} has no architecture string`);
+              continue;
+            }
+            pairs.add(`${arch}: ${tensorName}`);
+          }
+        } else {
+          errors.push(
+            `${at}: llama_model_${subclass} inherits lazy tensors from llama_model_${className}`,
+          );
+        }
+      }
       for (const id of ids) {
         const arch = archNames.get(id);
         if (!arch) {

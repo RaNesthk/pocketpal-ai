@@ -148,14 +148,37 @@ export const PalGenerationSettingsSheet = ({
   };
 
   const handleSaveSettings = async () => {
-    // Convert string values to numbers where needed
+    // Convert string values to numbers/JSON where needed
+    const optionalStringKeys = new Set([
+      'grammar',
+      'json_schema',
+      'samplers',
+      'thinking_budget_message',
+    ]);
     const processedSettings = Object.entries(settings).reduce(
       (acc, [key, value]) => {
         const metadata = COMPLETION_PARAMS_METADATA[key];
         if (metadata?.validation.type === 'numeric') {
+          if (
+            value === undefined ||
+            value === null ||
+            (typeof value === 'string' && value.trim() === '')
+          ) {
+            if (metadata.validation.required) {
+              acc.errors[key] =
+                l10n.components.palGenerationSettingsSheet.invalidNumericValuesMessage;
+            }
+            return acc;
+          }
           let numValue: number;
           if (typeof value === 'string') {
-            numValue = Number(value);
+            const trimmed = value.trim();
+            if (!/^-?\d*\.?\d*$/.test(trimmed)) {
+              acc.errors[key] =
+                l10n.components.palGenerationSettingsSheet.invalidNumericValuesMessage;
+              return acc;
+            }
+            numValue = Number(trimmed);
           } else if (typeof value === 'number') {
             numValue = value;
           } else {
@@ -164,12 +187,54 @@ export const PalGenerationSettingsSheet = ({
             return acc;
           }
 
-          if (Number.isNaN(numValue)) {
+          if (!Number.isFinite(numValue)) {
             acc.errors[key] =
               l10n.components.palGenerationSettingsSheet.invalidNumericValuesMessage;
           } else {
             acc.settings[key] = numValue;
           }
+        } else if (
+          key === 'dry_sequence_breakers' &&
+          typeof value === 'string'
+        ) {
+          const trimmed = value.trim();
+          if (trimmed === '') {
+            return acc;
+          }
+          try {
+            const parsed = JSON.parse(trimmed);
+            if (
+              Array.isArray(parsed) &&
+              parsed.every(v => typeof v === 'string')
+            ) {
+              acc.settings[key] = parsed;
+            } else {
+              acc.errors[key] = 'Please enter a valid JSON array of strings';
+            }
+          } catch {
+            acc.errors[key] = 'Please enter a valid JSON array of strings';
+          }
+        } else if (key === 'logit_bias' && typeof value === 'string') {
+          const trimmed = value.trim();
+          if (trimmed === '') {
+            return acc;
+          }
+          try {
+            const parsed = JSON.parse(trimmed);
+            if (Array.isArray(parsed)) {
+              acc.settings[key] = parsed;
+            } else {
+              acc.errors[key] = 'Please enter a valid JSON array';
+            }
+          } catch {
+            acc.errors[key] = 'Please enter a valid JSON array';
+          }
+        } else if (
+          optionalStringKeys.has(key) &&
+          typeof value === 'string' &&
+          value.trim() === ''
+        ) {
+          return acc;
         } else {
           acc.settings[key] = value;
         }

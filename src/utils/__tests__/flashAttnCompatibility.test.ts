@@ -105,11 +105,29 @@ describe('flashAttnCompatibility', () => {
         expect(await inferBackendType(['HTP:0'])).toBe('hexagon');
         expect(await inferBackendType(['HTP:1'])).toBe('hexagon');
       });
+
+      it('should return vulkan when devices array starts with Vulkan', async () => {
+        expect(await inferBackendType(['Vulkan0'])).toBe('vulkan');
+        expect(await inferBackendType(['vulkan'])).toBe('vulkan');
+      });
+
+      it('should infer vulkan in Android auto mode when only Vulkan is available', async () => {
+        const {getBackendDevicesInfo} = require('llama.rn');
+        (getBackendDevicesInfo as jest.Mock).mockResolvedValueOnce([
+          {
+            backend: 'Vulkan',
+            type: 'igpu',
+            deviceName: 'Vulkan0',
+            maxMemorySize: 0,
+          },
+        ]);
+        expect(await inferBackendType(undefined)).toBe('vulkan');
+      });
     });
   });
 
   describe('isCacheTypeVSafe', () => {
-    describe('Non-quantized cache types (f16/f32) - Always Safe', () => {
+    describe('Non-quantized cache types (f16/bf16/f32) - Always Safe', () => {
       const testCases: Array<{
         cacheType: CacheType | string;
         flashAttn: FlashAttnType;
@@ -118,10 +136,12 @@ describe('flashAttnCompatibility', () => {
         {cacheType: CacheType.F16, flashAttn: 'auto', backend: 'metal'},
         {cacheType: CacheType.F16, flashAttn: 'on', backend: 'metal'},
         {cacheType: CacheType.F16, flashAttn: 'off', backend: 'metal'},
+        {cacheType: CacheType.BF16, flashAttn: 'off', backend: 'vulkan'},
         {cacheType: CacheType.F32, flashAttn: 'auto', backend: 'opencl'},
         {cacheType: CacheType.F32, flashAttn: 'on', backend: 'cpu'},
         {cacheType: CacheType.F32, flashAttn: 'off', backend: 'hexagon'},
         {cacheType: 'f16', flashAttn: 'auto', backend: 'blas'},
+        {cacheType: 'bf16', flashAttn: 'off', backend: 'cpu'},
         {cacheType: 'f32', flashAttn: 'off', backend: 'metal'},
       ];
 
@@ -139,6 +159,7 @@ describe('flashAttnCompatibility', () => {
         backend: BackendType;
       }> = [
         {cacheType: CacheType.Q8_0, backend: 'metal'},
+        {cacheType: CacheType.Q8_0, backend: 'vulkan'},
         {cacheType: CacheType.Q4_0, backend: 'opencl'},
         {cacheType: CacheType.Q5_0, backend: 'cpu'},
         {cacheType: CacheType.Q5_1, backend: 'hexagon'},
@@ -160,6 +181,11 @@ describe('flashAttnCompatibility', () => {
         expect(result.safe).toBe(true);
       });
 
+      it('should be safe for Vulkan backend', () => {
+        const result = isCacheTypeVSafe(CacheType.Q8_0, 'on', 'vulkan');
+        expect(result.safe).toBe(true);
+      });
+
       it('should be safe for CPU backend', () => {
         const result = isCacheTypeVSafe(CacheType.Q8_0, 'on', 'cpu');
         expect(result.safe).toBe(true);
@@ -170,19 +196,41 @@ describe('flashAttnCompatibility', () => {
         expect(result.safe).toBe(true);
       });
 
-      it('should be unsafe for OpenCL backend', () => {
-        const result = isCacheTypeVSafe(CacheType.Q8_0, 'on', 'opencl');
+      it.each([CacheType.Q8_0, CacheType.Q4_0])(
+        'should be safe for %s on OpenCL backend',
+        cacheType => {
+          expect(isCacheTypeVSafe(cacheType, 'on', 'opencl').safe).toBe(true);
+        },
+      );
+
+      it.each([
+        CacheType.Q5_0,
+        CacheType.Q5_1,
+        CacheType.Q4_1,
+        CacheType.IQ4_NL,
+      ])('should be unsafe for %s on OpenCL backend', cacheType => {
+        const result = isCacheTypeVSafe(cacheType, 'on', 'opencl');
         expect(result.safe).toBe(false);
-        expect(result.reason).toContain(
-          'OpenCL does not support flash attention',
+        expect(result.reason).toContain('OpenCL flash attention only supports');
+      });
+
+      it('should be safe for Q8_0 on Hexagon backend', () => {
+        expect(isCacheTypeVSafe(CacheType.Q8_0, 'on', 'hexagon').safe).toBe(
+          true,
         );
       });
 
-      it('should be unsafe for Hexagon backend', () => {
-        const result = isCacheTypeVSafe(CacheType.Q8_0, 'on', 'hexagon');
+      it.each([
+        CacheType.Q4_0,
+        CacheType.Q4_1,
+        CacheType.Q5_0,
+        CacheType.Q5_1,
+        CacheType.IQ4_NL,
+      ])('should be unsafe for %s on Hexagon backend', cacheType => {
+        const result = isCacheTypeVSafe(cacheType, 'on', 'hexagon');
         expect(result.safe).toBe(false);
         expect(result.reason).toContain(
-          'Hexagon flash attention support varies',
+          'Hexagon flash attention only supports',
         );
       });
     });
@@ -190,6 +238,11 @@ describe('flashAttnCompatibility', () => {
     describe('Quantized V with flash_attn=auto', () => {
       it('should be safe for Metal backend', () => {
         const result = isCacheTypeVSafe(CacheType.Q8_0, 'auto', 'metal');
+        expect(result.safe).toBe(true);
+      });
+
+      it('should be safe for Vulkan backend', () => {
+        const result = isCacheTypeVSafe(CacheType.Q8_0, 'auto', 'vulkan');
         expect(result.safe).toBe(true);
       });
 
@@ -203,16 +256,42 @@ describe('flashAttnCompatibility', () => {
         expect(result.safe).toBe(true);
       });
 
-      it('should be unsafe for OpenCL backend', () => {
-        const result = isCacheTypeVSafe(CacheType.Q8_0, 'auto', 'opencl');
+      it.each([CacheType.Q8_0, CacheType.Q4_0])(
+        'should be safe for %s on OpenCL backend',
+        cacheType => {
+          expect(isCacheTypeVSafe(cacheType, 'auto', 'opencl').safe).toBe(true);
+        },
+      );
+
+      it.each([
+        CacheType.Q5_0,
+        CacheType.Q5_1,
+        CacheType.Q4_1,
+        CacheType.IQ4_NL,
+      ])('should be unsafe for %s on OpenCL backend', cacheType => {
+        const result = isCacheTypeVSafe(cacheType, 'auto', 'opencl');
         expect(result.safe).toBe(false);
-        expect(result.reason).toContain('OpenCL auto-disables flash attention');
+        expect(result.reason).toContain('OpenCL flash attention only supports');
       });
 
-      it('should be unsafe for Hexagon backend', () => {
-        const result = isCacheTypeVSafe(CacheType.Q8_0, 'auto', 'hexagon');
+      it('should be safe for Q8_0 on Hexagon backend', () => {
+        expect(isCacheTypeVSafe(CacheType.Q8_0, 'auto', 'hexagon').safe).toBe(
+          true,
+        );
+      });
+
+      it.each([
+        CacheType.Q4_0,
+        CacheType.Q4_1,
+        CacheType.Q5_0,
+        CacheType.Q5_1,
+        CacheType.IQ4_NL,
+      ])('should be unsafe for %s on Hexagon backend', cacheType => {
+        const result = isCacheTypeVSafe(cacheType, 'auto', 'hexagon');
         expect(result.safe).toBe(false);
-        expect(result.reason).toContain('varies by device');
+        expect(result.reason).toContain(
+          'Hexagon flash attention only supports',
+        );
       });
 
       it('should handle all quantized types with auto on Metal', () => {
@@ -228,19 +307,6 @@ describe('flashAttnCompatibility', () => {
         quantizedTypes.forEach(cacheType => {
           const result = isCacheTypeVSafe(cacheType, 'auto', 'metal');
           expect(result.safe).toBe(true);
-        });
-      });
-
-      it('should handle all quantized types with auto on OpenCL as unsafe', () => {
-        const quantizedTypes = [
-          CacheType.Q8_0,
-          CacheType.Q4_0,
-          CacheType.IQ4_NL,
-        ];
-
-        quantizedTypes.forEach(cacheType => {
-          const result = isCacheTypeVSafe(cacheType, 'auto', 'opencl');
-          expect(result.safe).toBe(false);
         });
       });
     });
@@ -297,24 +363,36 @@ describe('flashAttnCompatibility', () => {
       });
     });
 
-    it('should disable quantized options for OpenCL with flash_attn=on', () => {
+    it('should allow only F16/BF16/F32/Q8_0/Q4_0 V options for OpenCL with flash_attn=on', () => {
       const options = getAllowedCacheTypeVOptions('on', 'opencl');
       const f16Option = options.find(o => o.value === CacheType.F16);
       const q8Option = options.find(o => o.value === CacheType.Q8_0);
+      const q4Option = options.find(o => o.value === CacheType.Q4_0);
+      const q5Option = options.find(o => o.value === CacheType.Q5_0);
 
       expect(f16Option?.disabled).toBe(false);
-      expect(q8Option?.disabled).toBe(true);
-      expect(q8Option?.reason).toContain('OpenCL does not support');
+      expect(q8Option?.disabled).toBe(false);
+      expect(q4Option?.disabled).toBe(false);
+      expect(q5Option?.disabled).toBe(true);
+      expect(q5Option?.reason).toContain(
+        'OpenCL flash attention only supports',
+      );
     });
 
-    it('should disable quantized options for OpenCL with flash_attn=auto', () => {
+    it('should allow only F16/BF16/F32/Q8_0/Q4_0 V options for OpenCL with flash_attn=auto', () => {
       const options = getAllowedCacheTypeVOptions('auto', 'opencl');
       const f16Option = options.find(o => o.value === CacheType.F16);
       const q8Option = options.find(o => o.value === CacheType.Q8_0);
+      const q4Option = options.find(o => o.value === CacheType.Q4_0);
+      const iq4Option = options.find(o => o.value === CacheType.IQ4_NL);
 
       expect(f16Option?.disabled).toBe(false);
-      expect(q8Option?.disabled).toBe(true);
-      expect(q8Option?.reason).toContain('auto-disables flash attention');
+      expect(q8Option?.disabled).toBe(false);
+      expect(q4Option?.disabled).toBe(false);
+      expect(iq4Option?.disabled).toBe(true);
+      expect(iq4Option?.reason).toContain(
+        'OpenCL flash attention only supports',
+      );
     });
 
     it('should enable all options for CPU with flash_attn=auto', () => {
@@ -325,14 +403,18 @@ describe('flashAttnCompatibility', () => {
       });
     });
 
-    it('should disable quantized options for Hexagon with flash_attn=auto', () => {
+    it('should allow only F16/BF16/F32/Q8_0 V options for Hexagon with flash_attn=auto', () => {
       const options = getAllowedCacheTypeVOptions('auto', 'hexagon');
       const f16Option = options.find(o => o.value === CacheType.F16);
       const q8Option = options.find(o => o.value === CacheType.Q8_0);
+      const q4Option = options.find(o => o.value === CacheType.Q4_0);
 
       expect(f16Option?.disabled).toBe(false);
-      expect(q8Option?.disabled).toBe(true);
-      expect(q8Option?.reason).toContain('varies by device');
+      expect(q8Option?.disabled).toBe(false);
+      expect(q4Option?.disabled).toBe(true);
+      expect(q4Option?.reason).toContain(
+        'Hexagon flash attention only supports',
+      );
     });
   });
 
@@ -362,9 +444,15 @@ describe('flashAttnCompatibility', () => {
 
       expect(options.length).toBeGreaterThan(0);
       expect(options.some(o => o.value === CacheType.F16)).toBe(true);
+      expect(options.some(o => o.value === CacheType.BF16)).toBe(true);
       expect(options.some(o => o.value === CacheType.F32)).toBe(true);
       expect(options.some(o => o.value === CacheType.Q8_0)).toBe(true);
       expect(options.some(o => o.value === CacheType.Q4_0)).toBe(true);
+      expect(
+        getAllowedCacheTypeVOptions('off', 'vulkan').find(
+          o => o.value === CacheType.BF16,
+        )?.disabled,
+      ).toBe(false);
     });
   });
 
@@ -425,14 +513,24 @@ describe('flashAttnCompatibility', () => {
         expect(vResult.safe).toBe(true);
       });
 
-      it('should validate Bad Config 1 (quantized V with off) as unsafe', () => {
+      it('should validate Bad Config (quantized V with off) as unsafe', () => {
         const vResult = isCacheTypeVSafe(CacheType.Q8_0, 'off', 'opencl');
         expect(vResult.safe).toBe(false);
       });
 
-      it('should validate Bad Config 2 (quantized V with auto) as unsafe', () => {
-        const vResult = isCacheTypeVSafe(CacheType.Q8_0, 'auto', 'opencl');
-        expect(vResult.safe).toBe(false);
+      it('should validate Q8_0 and Q4_0 V with auto as safe', () => {
+        expect(isCacheTypeVSafe(CacheType.Q8_0, 'auto', 'opencl').safe).toBe(
+          true,
+        );
+        expect(isCacheTypeVSafe(CacheType.Q4_0, 'auto', 'opencl').safe).toBe(
+          true,
+        );
+      });
+
+      it('should validate unsupported quantized V with auto as unsafe', () => {
+        expect(isCacheTypeVSafe(CacheType.Q5_0, 'auto', 'opencl').safe).toBe(
+          false,
+        );
       });
     });
 
@@ -453,9 +551,13 @@ describe('flashAttnCompatibility', () => {
         expect(vResult.safe).toBe(true);
       });
 
-      it('should validate Experimental configuration as risky', () => {
-        const vResult = isCacheTypeVSafe(CacheType.Q8_0, 'auto', 'hexagon');
-        expect(vResult.safe).toBe(false);
+      it('should validate Q8_0 V with auto as safe and Q4_0 V as unsafe', () => {
+        expect(isCacheTypeVSafe(CacheType.Q8_0, 'auto', 'hexagon').safe).toBe(
+          true,
+        );
+        expect(isCacheTypeVSafe(CacheType.Q4_0, 'auto', 'hexagon').safe).toBe(
+          false,
+        );
       });
     });
 

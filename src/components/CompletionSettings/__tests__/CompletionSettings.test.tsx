@@ -403,4 +403,39 @@ describe('CompletionSettings', () => {
     fireEvent.press(mirostatV2Button);
     expect(mockOnChange).toHaveBeenCalledWith('mirostat', 2);
   });
+
+  it('expands advanced llama.cpp accordions and triggers onChange for new params', () => {
+    const mockOnChange = jest.fn();
+    const {getByTestId} = render(
+      <CompletionSettings
+        settings={defaultCompletionParams}
+        onChange={mockOnChange}
+      />,
+    );
+
+    fireEvent.press(getByTestId('advanced-samplers-accordion'));
+    fireEvent.changeText(getByTestId('min_keep-input'), '3');
+    expect(mockOnChange).toHaveBeenCalledWith('min_keep', '3');
+    fireEvent(getByTestId('backend_sampling-switch'), 'valueChange', true);
+    expect(mockOnChange).toHaveBeenCalledWith('backend_sampling', true);
+
+    fireEvent.press(getByTestId('dry-penalty-accordion'));
+    fireEvent.changeText(getByTestId('dry_penalty_last_n-input'), '128');
+    expect(mockOnChange).toHaveBeenCalledWith('dry_penalty_last_n', '128');
+
+    fireEvent.press(getByTestId('limits-probs-accordion'));
+    fireEvent(getByTestId('ignore_eos-switch'), 'valueChange', true);
+    expect(mockOnChange).toHaveBeenCalledWith('ignore_eos', true);
+
+    fireEvent.press(getByTestId('reasoning-control-accordion'));
+    fireEvent(getByTestId('thinking_forced_open-switch'), 'valueChange', true);
+    expect(mockOnChange).toHaveBeenCalledWith('thinking_forced_open', true);
+
+    fireEvent.press(getByTestId('grammar-schema-accordion'));
+    fireEvent.changeText(getByTestId('json_schema-input'), '{"type":"object"}');
+    expect(mockOnChange).toHaveBeenCalledWith(
+      'json_schema',
+      '{"type":"object"}',
+    );
+  });
 });

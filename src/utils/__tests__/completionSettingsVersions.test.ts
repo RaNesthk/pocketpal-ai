@@ -74,7 +74,7 @@ describe('migrateCompletionSettings', () => {
     };
     const migrated = migrateCompletionSettings(settings);
 
-    expect(migrated.version).toBe(4);
+    expect(migrated.version).toBe(5);
     expect(migrated.n_predict).toBe(-1);
     expect(migrated.temperature).toBe(0.7);
   });
@@ -90,7 +90,7 @@ describe('migrateCompletionSettings', () => {
     };
     const migrated = migrateCompletionSettings(settings);
 
-    expect(migrated.version).toBe(4);
+    expect(migrated.version).toBe(5);
     expect(migrated.n_predict).toBe(2048);
   });
 
@@ -101,7 +101,7 @@ describe('migrateCompletionSettings', () => {
     };
     const migrated = migrateCompletionSettings(settings);
 
-    expect(migrated.version).toBe(4);
+    expect(migrated.version).toBe(5);
     expect(migrated.n_predict).toBe(500);
   });
 
@@ -125,7 +125,7 @@ describe('migrateCompletionSettings', () => {
     expect(migrated.top_p).toBe(0.9);
   });
 
-  it('should migrate from v0 to v4 applying all migrations including conditional n_predict', () => {
+  it('should migrate from v0 to v5 applying all migrations including conditional n_predict', () => {
     const settings = {
       version: 0,
       temperature: 0.5,
@@ -133,7 +133,7 @@ describe('migrateCompletionSettings', () => {
     };
     const migrated = migrateCompletionSettings(settings);
 
-    expect(migrated.version).toBe(4);
+    expect(migrated.version).toBe(5);
     expect(migrated.include_thinking_in_context).toBe(
       defaultCompletionParams.include_thinking_in_context,
     );
@@ -145,7 +145,7 @@ describe('migrateCompletionSettings', () => {
     expect(migrated.temperature).toBe(0.5);
   });
 
-  it('should migrate from v0 to v4 preserving custom n_predict', () => {
+  it('should migrate from v0 to v5 preserving custom n_predict', () => {
     const settings = {
       version: 0,
       temperature: 0.5,
@@ -153,7 +153,7 @@ describe('migrateCompletionSettings', () => {
     };
     const migrated = migrateCompletionSettings(settings);
 
-    expect(migrated.version).toBe(4);
+    expect(migrated.version).toBe(5);
     expect(migrated.n_predict).toBe(2048);
   });
 
@@ -171,15 +171,26 @@ describe('migrateCompletionSettings', () => {
     expect(migrated).toEqual(settings);
   });
 
-  it('should not modify n_predict when already at version 4', () => {
+  it('should migrate from version 4 to version 5 without changing n_predict and cloning array defaults', () => {
     const settings = {
       version: 4,
       n_predict: 1024,
     };
     const migrated = migrateCompletionSettings(settings);
 
-    expect(migrated.version).toBe(4);
+    expect(migrated.version).toBe(5);
     expect(migrated.n_predict).toBe(1024);
+    expect(migrated.dynatemp_range).toBe(0.0);
+    expect(migrated.dry_base).toBe(1.75);
+    expect(migrated.adaptive_target).toBe(-1.0);
+    expect(migrated.adaptive_decay).toBe(0.9);
+    expect(migrated.reasoning_format).toBe('auto');
+    expect(migrated.dry_sequence_breakers).toEqual(
+      defaultCompletionParams.dry_sequence_breakers,
+    );
+    expect(migrated.dry_sequence_breakers).not.toBe(
+      defaultCompletionParams.dry_sequence_breakers,
+    );
   });
 
   it('should preserve existing values during migration', () => {
@@ -251,7 +262,7 @@ describe('defaultCompletionParams', () => {
     expect(defaultCompletionParams.n_predict).toBe(-1);
   });
 
-  it('should have CURRENT_COMPLETION_SETTINGS_VERSION equal to 4', () => {
-    expect(CURRENT_COMPLETION_SETTINGS_VERSION).toBe(4);
+  it('should have CURRENT_COMPLETION_SETTINGS_VERSION equal to 5', () => {
+    expect(CURRENT_COMPLETION_SETTINGS_VERSION).toBe(5);
   });
 });

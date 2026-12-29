@@ -155,6 +155,7 @@ jobs:
       # android/gradle.properties sets rnllamaBuildFromSource, and a subproject's
       # value beats the root project's, so only an environment property or -P wins.
       ORG_GRADLE_PROJECT_rnllamaBuildFromSource: 'true'
+      ORG_GRADLE_PROJECT_rnllamaVulkan: 'true'
     steps:
       - name: Check out code
         uses: actions/checkout@v3

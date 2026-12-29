@@ -1,7 +1,14 @@
 import {Platform} from 'react-native';
 import {getBackendDevicesInfo} from 'llama.rn';
 
-import {getDeviceOptions, resolveDeviceSelection} from '../deviceSelection';
+import {
+  getDeviceOptions,
+  isGpuAvailable,
+  isVulkanAvailable,
+  isVulkanDevice,
+  resolveDeviceSelection,
+  validateModelQuantizationForDevice,
+} from '../deviceSelection';
 
 const discover = getBackendDevicesInfo as jest.Mock;
 const device = (deviceName: string) => ({
@@ -39,7 +46,7 @@ describe('Hexagon device selection', () => {
         deviceInfo: devices.find(d => d.deviceName === expected),
         n_gpu_layers: 99,
         default_flash_attn_type: 'off',
-        valid_flash_attn_types: ['off'],
+        valid_flash_attn_types: ['auto', 'on', 'off'],
         experimental: true,
       });
       expect(
@@ -117,7 +124,101 @@ describe('Hexagon device selection', () => {
     expect((await getDeviceOptions()).find(o => o.id === 'gpu')).toMatchObject({
       devices: ['Adreno (TM) 840'],
       n_gpu_layers: 99,
-      valid_flash_attn_types: ['off'],
+      default_flash_attn_type: 'off',
+      valid_flash_attn_types: ['auto', 'on', 'off'],
     });
+  });
+});
+
+describe('Vulkan device selection', () => {
+  const originalOS = Platform.OS;
+
+  beforeEach(() => {
+    Platform.OS = 'android';
+    discover.mockReset().mockResolvedValue([]);
+  });
+
+  afterEach(() => {
+    Platform.OS = originalOS;
+  });
+
+  it.each([
+    {backend: 'Vulkan', type: 'igpu', deviceName: 'Vulkan0', maxMemorySize: 0},
+    {backend: 'vulkan', type: 'gpu', deviceName: 'Vulkan1', maxMemorySize: 0},
+  ])('detects Vulkan device %j', async vulkanDev => {
+    expect(isVulkanDevice(vulkanDev)).toBe(true);
+    discover.mockResolvedValue([vulkanDev]);
+    const options = await getDeviceOptions();
+    expect(options.map(o => o.id)).toEqual(['cpu', 'vulkan']);
+    expect(options[1]).toMatchObject({
+      id: 'vulkan',
+      devices: [vulkanDev.deviceName],
+      n_gpu_layers: 99,
+      default_flash_attn_type: 'auto',
+      valid_flash_attn_types: ['auto', 'on', 'off'],
+      experimental: true,
+    });
+    expect(await isVulkanAvailable()).toBe(true);
+    expect(await isGpuAvailable()).toBe(true);
+  });
+
+  it('coexists with OpenCL and Hexagon options on Android', async () => {
+    discover.mockResolvedValue([
+      {
+        backend: 'OpenCL',
+        type: 'gpu',
+        deviceName: 'Adreno (TM) 840',
+        maxMemorySize: 0,
+      },
+      {
+        backend: 'Vulkan',
+        type: 'igpu',
+        deviceName: 'Vulkan0',
+        maxMemorySize: 0,
+      },
+      {backend: 'HTP', type: 'accel', deviceName: 'HTP0', maxMemorySize: 0},
+    ]);
+    const options = await getDeviceOptions();
+    expect(options.map(o => o.id)).toEqual(['cpu', 'gpu', 'vulkan', 'hexagon']);
+  });
+
+  it('resolves saved vulkan selection to discovered device or falls back to CPU', async () => {
+    discover.mockResolvedValue([
+      {
+        backend: 'Vulkan',
+        type: 'igpu',
+        deviceName: 'Vulkan0',
+        maxMemorySize: 0,
+      },
+    ]);
+    expect(
+      await resolveDeviceSelection({devices: ['Vulkan9'], n_gpu_layers: 42}),
+    ).toEqual({devices: ['Vulkan0'], n_gpu_layers: 42});
+
+    discover.mockResolvedValue([]);
+    expect(
+      await resolveDeviceSelection({devices: ['Vulkan0'], n_gpu_layers: 99}),
+    ).toEqual({devices: ['CPU'], n_gpu_layers: 0});
+  });
+
+  it('validates all quantizations as supported on Vulkan', async () => {
+    const vulkanOption = {
+      id: 'vulkan' as const,
+      label: 'GPU (Vulkan)',
+      description: 'Vulkan',
+      devices: ['Vulkan0'],
+      n_gpu_layers: 99,
+      default_flash_attn_type: 'auto' as const,
+      valid_flash_attn_types: ['auto', 'on', 'off'] as Array<
+        'auto' | 'on' | 'off'
+      >,
+      platform: 'android' as const,
+    };
+    expect(
+      validateModelQuantizationForDevice('model-Q4_K_M.gguf', vulkanOption),
+    ).toEqual({valid: true});
+    expect(
+      validateModelQuantizationForDevice('model-Q8_0.gguf', vulkanOption),
+    ).toEqual({valid: true});
   });
 });

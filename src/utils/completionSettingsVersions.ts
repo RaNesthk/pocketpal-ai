@@ -14,7 +14,7 @@ import {CompletionParams} from './completionTypes';
 
 // Current version of the completion settings schema
 // Increment this when adding new settings or changing existing ones
-export const CURRENT_COMPLETION_SETTINGS_VERSION = 4;
+export const CURRENT_COMPLETION_SETTINGS_VERSION = 5;
 
 /**
  * Default completion parameters used throughout the app
@@ -27,10 +27,18 @@ export const defaultCompletionParams: CompletionParams = {
   // llama.rn API properties
   prompt: '',
   n_predict: -1, // The maximum number of tokens to predict when generating text. -1 = unlimited (until EOS).
+  n_min_predict: -1,
+  n_keep: 0,
   temperature: 0.7, // The randomness of the generated text.
+  dynatemp_range: 0.0,
+  dynatemp_exponent: 1.0,
   top_k: 40, // Limit the next token selection to the K most probable tokens.
   top_p: 0.95, // Limit the next token selection to a subset of tokens with a cumulative probability above a threshold P.
   min_p: 0.05, //The minimum probability for a token to be considered, relative to the probability of the most likely token.
+  top_n_sigma: -1.0,
+  adaptive_target: -1.0,
+  adaptive_decay: 0.9,
+  min_keep: 0,
   xtc_threshold: 0.1, // Sets a minimum probability threshold for tokens to be removed.
   xtc_probability: 0.0, // Sets the chance for token removal (checked once on sampler start)
   typical_p: 1.0, // Enable locally typical sampling with parameter p. Default: `1.0`, which is disabled.
@@ -38,14 +46,25 @@ export const defaultCompletionParams: CompletionParams = {
   penalty_repeat: 1.0, // Control the repetition of token sequences in the generated text.
   penalty_freq: 0.0, // Repeat alpha frequency penalty. Default: `0.0`, which is disabled.
   penalty_present: 0.0, // Repeat alpha presence penalty. Default: `0.0`, which is disabled.
+  dry_multiplier: 0.0,
+  dry_base: 1.75,
+  dry_allowed_length: 2,
+  dry_penalty_last_n: 64,
+  dry_sequence_breakers: ['\n', ':', '"', '*'],
   mirostat: 0, //Enable Mirostat sampling, controlling perplexity during text generation. Default: `0`, where `0` is disabled, `1` is Mirostat, and `2` is Mirostat 2.0.
   mirostat_tau: 5, // Set the Mirostat target entropy, parameter tau. Default: `5.0`
   mirostat_eta: 0.1, // Set the Mirostat learning rate, parameter eta.  Default: `0.1`
   seed: -1,
   n_probs: 0, // If greater than 0, the response also contains the probabilities of top N tokens for each generated token given the sampling settings.
+  post_sampling_probs: true,
+  ignore_eos: false,
+  backend_sampling: false,
   stop: ['</s>'],
   jinja: true, // Whether to use Jinja templating for chat formatting
   enable_thinking: true, // Whether to enable thinking mode for compatible models
+  thinking_forced_open: false,
+  reasoning_format: 'auto',
+  grammar_lazy: false,
   // emit_partial_completion: true, // This is not used in the current version of llama.rn
 };
 
@@ -91,6 +110,40 @@ export function migrateCompletionSettings(settings: any): any {
       migratedSettings.n_predict = defaultCompletionParams.n_predict;
     }
     migratedSettings.version = 4;
+  }
+
+  if (migratedSettings.version < 5) {
+    // Migration to version 5: Add full llama.cpp b13679 completion controls
+    const v5Defaults = [
+      'n_min_predict',
+      'n_keep',
+      'dynatemp_range',
+      'dynatemp_exponent',
+      'top_n_sigma',
+      'adaptive_target',
+      'adaptive_decay',
+      'min_keep',
+      'dry_multiplier',
+      'dry_base',
+      'dry_allowed_length',
+      'dry_penalty_last_n',
+      'dry_sequence_breakers',
+      'ignore_eos',
+      'post_sampling_probs',
+      'backend_sampling',
+      'thinking_forced_open',
+      'reasoning_format',
+      'grammar_lazy',
+    ] as const;
+    for (const key of v5Defaults) {
+      if (migratedSettings[key] === undefined) {
+        const defaultVal = defaultCompletionParams[key];
+        migratedSettings[key] = Array.isArray(defaultVal)
+          ? [...defaultVal]
+          : defaultVal;
+      }
+    }
+    migratedSettings.version = 5;
   }
 
   // Add future migrations here as needed

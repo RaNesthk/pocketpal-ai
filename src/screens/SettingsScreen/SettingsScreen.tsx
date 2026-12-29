@@ -55,6 +55,7 @@ import {useTheme} from '../../hooks';
 
 import {createStyles} from './styles';
 import {CacheTypeMenuRow} from './CacheTypeMenuRow';
+import {LlamaCppAdvancedParams} from './LlamaCppAdvancedParams';
 import {useMenuAnchor} from './useMenuAnchor';
 
 import {
@@ -90,7 +91,10 @@ import {checkGpuSupport} from '../../utils/deviceCapabilities';
 import {exportLegacyChatSessions} from '../../utils/exportUtils';
 import {getDeviceOptions, DeviceOption} from '../../utils/deviceSelection';
 import {
+  type BackendType,
+  type FlashAttnType,
   inferBackendType,
+  isCacheTypeVSafe,
   getAllowedCacheTypeKOptions,
   getAllowedCacheTypeVOptions,
 } from '../../utils/flashAttnCompatibility';
@@ -126,9 +130,9 @@ export const SettingsScreen: React.FC = observer(() => {
   const [showSearchKeySheet, setShowSearchKeySheet] = useState(false);
   const [gpuSupported, setGpuSupported] = useState(false);
   const [deviceOptions, setDeviceOptions] = useState<DeviceOption[]>([]);
-  const [currentBackend, setCurrentBackend] = useState<
-    'metal' | 'opencl' | 'hexagon' | 'cpu' | 'blas'
-  >(Platform.OS === 'ios' ? 'metal' : 'cpu');
+  const [currentBackend, setCurrentBackend] = useState<BackendType>(
+    Platform.OS === 'ios' ? 'metal' : 'cpu',
+  );
   const debouncedUpdateStore = useRef(
     debounce((value: number) => {
       modelStore.setNContext(value);
@@ -326,6 +330,10 @@ export const SettingsScreen: React.FC = observer(() => {
       return 'hexagon';
     }
 
+    if (devices[0].toLowerCase().startsWith('vulkan')) {
+      return 'vulkan';
+    }
+
     // GPU device (Adreno, etc.)
     return 'gpu';
   };
@@ -334,15 +342,45 @@ export const SettingsScreen: React.FC = observer(() => {
     modelStore.setDevices(option.devices);
 
     // Only update flash attention if current value is not valid for the selected device
-    const currentFlashAttn =
-      modelStore.contextInitParams.flash_attn_type ??
-      (Platform.OS === 'ios' ? 'auto' : 'off');
+    const currentFlashAttn = (modelStore.contextInitParams.flash_attn_type ??
+      (Platform.OS === 'ios' ? 'auto' : 'off')) as FlashAttnType;
+
+    const nextFlashAttn: FlashAttnType = option.valid_flash_attn_types.includes(
+      currentFlashAttn,
+    )
+      ? currentFlashAttn
+      : option.default_flash_attn_type;
 
     if (!option.valid_flash_attn_types.includes(currentFlashAttn)) {
       // Current setting is invalid for this device, use the default
       modelStore.setFlashAttnType(option.default_flash_attn_type);
     }
-    // Otherwise, keep the user's current flash attention preference
+
+    const nextBackend: BackendType =
+      option.id === 'auto'
+        ? Platform.OS === 'ios'
+          ? 'metal'
+          : 'cpu'
+        : option.id === 'gpu'
+          ? Platform.OS === 'ios'
+            ? 'metal'
+            : 'opencl'
+          : option.id === 'vulkan'
+            ? 'vulkan'
+            : option.id === 'hexagon'
+              ? 'hexagon'
+              : 'cpu';
+
+    if (
+      nextFlashAttn !== 'off' &&
+      !isCacheTypeVSafe(
+        modelStore.contextInitParams.cache_type_v,
+        nextFlashAttn,
+        nextBackend,
+      ).safe
+    ) {
+      modelStore.setCacheTypeV(CacheType.F16);
+    }
   };
 
   const activeSearchProvider = searchProviderStore.providers.find(
@@ -388,14 +426,24 @@ export const SettingsScreen: React.FC = observer(() => {
                         }
                       }}
                       density="medium"
-                      buttons={deviceOptions.map(option => ({
-                        value: option.id,
-                        label: option.label,
-                        labelStyle: {
-                          fontSize: 10,
-                        },
-                        testID: `device-option-${option.id}`,
-                      }))}
+                      buttons={deviceOptions.map(option => {
+                        const label =
+                          Platform.OS === 'android' && deviceOptions.length >= 3
+                            ? option.id === 'gpu'
+                              ? 'OpenCL'
+                              : option.id === 'vulkan'
+                                ? 'Vulkan'
+                                : option.label
+                            : option.label;
+                        return {
+                          value: option.id,
+                          label,
+                          labelStyle: {
+                            fontSize: 10,
+                          },
+                          testID: `device-option-${option.id}`,
+                        };
+                      })}
                       style={styles.segmentedButtons}
                     />
 
@@ -432,6 +480,7 @@ export const SettingsScreen: React.FC = observer(() => {
                 {/* OpenCL quantization note for Android */}
                 {Platform.OS === 'android' &&
                   gpuSupported &&
+                  currentBackend === 'opencl' &&
                   (modelStore.contextInitParams.n_gpu_layers ?? 0) > 0 && (
                     <View>
                       <Text variant="labelSmall" style={styles.textDescription}>
@@ -456,6 +505,18 @@ export const SettingsScreen: React.FC = observer(() => {
                         />
                       </TouchableOpacity>
                     </View>
+                  )}
+
+                {/* Vulkan note for Android */}
+                {Platform.OS === 'android' &&
+                  currentBackend === 'vulkan' &&
+                  (modelStore.contextInitParams.n_gpu_layers ?? 0) > 0 && (
+                    <Text
+                      variant="labelSmall"
+                      style={styles.textDescription}
+                      testID="vulkan-experimental-note">
+                      {l10n.settings.vulkanExperimentalNote}
+                    </Text>
                   )}
               </View>
               <Divider />
@@ -651,16 +712,19 @@ export const SettingsScreen: React.FC = observer(() => {
                             value: 'auto',
                             label: l10n.settings.flashAttentionAuto,
                             disabled: !validTypes.includes('auto'),
+                            testID: 'flash-attn-auto',
                           },
                           {
                             value: 'on',
                             label: l10n.settings.flashAttentionOn,
                             disabled: !validTypes.includes('on'),
+                            testID: 'flash-attn-on',
                           },
                           {
                             value: 'off',
                             label: l10n.settings.flashAttentionOff,
                             disabled: !validTypes.includes('off'),
+                            testID: 'flash-attn-off',
                           },
                         ];
                       })()}
@@ -908,10 +972,175 @@ export const SettingsScreen: React.FC = observer(() => {
                           modelStore.setSpecDraftCacheTypeV(value)
                         }
                       />
+                      <Divider />
+
+                      <View style={styles.settingItemContainer}>
+                        <Text variant="titleMedium" style={styles.textLabel}>
+                          {l10n.settings.speculativeType}
+                        </Text>
+                        <Text
+                          variant="labelSmall"
+                          style={styles.textDescription}>
+                          {l10n.settings.speculativeTypeDescription}
+                        </Text>
+                        <SegmentedButtons
+                          value={
+                            (Array.isArray(
+                              modelStore.contextInitParams.spec_type,
+                            )
+                              ? modelStore.contextInitParams.spec_type[0]
+                              : modelStore.contextInitParams.spec_type) ??
+                            'draft-mtp'
+                          }
+                          onValueChange={value =>
+                            modelStore.setContextInitParam(
+                              'spec_type',
+                              value as 'draft-mtp' | 'draft-simple' | 'none',
+                            )
+                          }
+                          density="high"
+                          style={styles.segmentedButtons}
+                          buttons={[
+                            {
+                              value: 'draft-mtp',
+                              label: 'MTP',
+                              testID: 'spec-type-draft-mtp',
+                            },
+                            {
+                              value: 'draft-simple',
+                              label: 'Simple',
+                              testID: 'spec-type-draft-simple',
+                            },
+                            {
+                              value: 'none',
+                              label: 'None',
+                              testID: 'spec-type-none',
+                            },
+                          ]}
+                        />
+                      </View>
+                      <View style={styles.settingItemContainer}>
+                        <Text variant="titleMedium" style={styles.textLabel}>
+                          {l10n.settings.speculativeDraftNMax}
+                        </Text>
+                        <TextInput
+                          testID="spec-draft-n-max-input"
+                          style={styles.textInput}
+                          keyboardType="number-pad"
+                          value={
+                            modelStore.contextInitParams.spec_draft_n_max?.toString() ??
+                            ''
+                          }
+                          placeholder="auto"
+                          onChangeText={raw => {
+                            const tRaw = raw.trim();
+                            if (!tRaw) {
+                              modelStore.setContextInitParam(
+                                'spec_draft_n_max',
+                                undefined,
+                              );
+                            } else if (/^\d+$/.test(tRaw)) {
+                              modelStore.setContextInitParam(
+                                'spec_draft_n_max',
+                                Number(tRaw),
+                              );
+                            }
+                          }}
+                        />
+                        <Text variant="titleMedium" style={styles.textLabel}>
+                          {l10n.settings.speculativeDraftNMin}
+                        </Text>
+                        <TextInput
+                          testID="spec-draft-n-min-input"
+                          style={styles.textInput}
+                          keyboardType="number-pad"
+                          value={
+                            modelStore.contextInitParams.spec_draft_n_min?.toString() ??
+                            ''
+                          }
+                          placeholder="auto"
+                          onChangeText={raw => {
+                            const tRaw = raw.trim();
+                            if (!tRaw) {
+                              modelStore.setContextInitParam(
+                                'spec_draft_n_min',
+                                undefined,
+                              );
+                            } else if (/^\d+$/.test(tRaw)) {
+                              modelStore.setContextInitParam(
+                                'spec_draft_n_min',
+                                Number(tRaw),
+                              );
+                            }
+                          }}
+                        />
+                        <Text variant="titleMedium" style={styles.textLabel}>
+                          {l10n.settings.speculativeDraftPMin}
+                        </Text>
+                        <TextInput
+                          testID="spec-draft-p-min-input"
+                          style={styles.textInput}
+                          keyboardType="numeric"
+                          value={
+                            modelStore.contextInitParams.spec_draft_p_min?.toString() ??
+                            ''
+                          }
+                          placeholder="auto"
+                          onChangeText={raw => {
+                            const tRaw = raw.trim();
+                            if (!tRaw) {
+                              modelStore.setContextInitParam(
+                                'spec_draft_p_min',
+                                undefined,
+                              );
+                            } else if (
+                              /^-?\d*\.?\d+$/.test(tRaw) &&
+                              Number.isFinite(Number(tRaw))
+                            ) {
+                              modelStore.setContextInitParam(
+                                'spec_draft_p_min',
+                                Number(tRaw),
+                              );
+                            }
+                          }}
+                        />
+                        <Text variant="titleMedium" style={styles.textLabel}>
+                          {l10n.settings.speculativeDraftPSplit}
+                        </Text>
+                        <TextInput
+                          testID="spec-draft-p-split-input"
+                          style={styles.textInput}
+                          keyboardType="numeric"
+                          value={
+                            modelStore.contextInitParams.spec_draft_p_split?.toString() ??
+                            ''
+                          }
+                          placeholder="auto"
+                          onChangeText={raw => {
+                            const tRaw = raw.trim();
+                            if (!tRaw) {
+                              modelStore.setContextInitParam(
+                                'spec_draft_p_split',
+                                undefined,
+                              );
+                            } else if (
+                              /^-?\d*\.?\d+$/.test(tRaw) &&
+                              Number.isFinite(Number(tRaw))
+                            ) {
+                              modelStore.setContextInitParam(
+                                'spec_draft_p_split',
+                                Number(tRaw),
+                              );
+                            }
+                          }}
+                        />
+                      </View>
                     </>
                   )}
                 </View>
               </List.Accordion>
+
+              <LlamaCppAdvancedParams styles={styles} />
             </Card.Content>
           </Card>
 

@@ -39,6 +39,52 @@ export function toApiCompletionParams(
     delete apiParams[key];
   }
 
+  for (const key of [
+    'grammar',
+    'json_schema',
+    'samplers',
+    'thinking_budget_message',
+  ] as const) {
+    const val = apiParams[key];
+    if (typeof val === 'string' && val.trim() === '') {
+      delete apiParams[key];
+    }
+  }
+
+  if (typeof apiParams.logit_bias === 'string') {
+    const raw = (apiParams.logit_bias as unknown as string).trim();
+    if (!raw) {
+      delete apiParams.logit_bias;
+    } else {
+      try {
+        const parsed = JSON.parse(raw);
+        if (Array.isArray(parsed) && parsed.length > 0) {
+          apiParams.logit_bias = parsed;
+        } else {
+          delete apiParams.logit_bias;
+        }
+      } catch {
+        delete apiParams.logit_bias;
+      }
+    }
+  } else if (
+    Array.isArray(apiParams.logit_bias) &&
+    apiParams.logit_bias.length === 0
+  ) {
+    delete apiParams.logit_bias;
+  }
+
+  for (const key of [
+    'n_threads',
+    'n_prev',
+    'thinking_budget_tokens',
+  ] as const) {
+    const val = apiParams[key] as unknown;
+    if (val === undefined || val === null || val === '') {
+      delete apiParams[key];
+    }
+  }
+
   return apiParams as ApiCompletionParams;
 }
 

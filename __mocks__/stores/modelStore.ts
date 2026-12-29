@@ -106,6 +106,8 @@ class MockModelStore {
   setSpecDraftNGpuLayers: jest.Mock;
   setSpecDraftCacheTypeK: jest.Mock;
   setSpecDraftCacheTypeV: jest.Mock;
+  setContextInitParam: jest.Mock;
+  resetAdvancedContextParams: jest.Mock;
   enterBenchmarkMode: jest.Mock;
   exitBenchmarkMode: jest.Mock;
   recordReasoningObserved: jest.Mock;
@@ -174,6 +176,8 @@ class MockModelStore {
       setSpecDraftNGpuLayers: false,
       setSpecDraftCacheTypeK: false,
       setSpecDraftCacheTypeV: false,
+      setContextInitParam: false,
+      resetAdvancedContextParams: false,
       enterBenchmarkMode: false,
       exitBenchmarkMode: false,
       recordReasoningObserved: false,
@@ -272,6 +276,8 @@ class MockModelStore {
     this.setSpecDraftNGpuLayers = jest.fn();
     this.setSpecDraftCacheTypeK = jest.fn();
     this.setSpecDraftCacheTypeV = jest.fn();
+    this.setContextInitParam = jest.fn();
+    this.resetAdvancedContextParams = jest.fn();
     this.enterBenchmarkMode = jest.fn().mockResolvedValue(undefined);
     this.acquireGeneration = jest.fn(() =>
       this.generationSlot.acquire(

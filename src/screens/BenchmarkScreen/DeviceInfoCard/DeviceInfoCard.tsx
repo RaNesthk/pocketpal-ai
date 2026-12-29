@@ -63,18 +63,7 @@ export const DeviceInfoCard = ({onDeviceInfo, testId}: Props) => {
       hasSve: false,
       hasI8mm: false,
     },
-    gpuDetails: undefined as
-      | {
-          renderer: string;
-          vendor: string;
-          version: string;
-          hasAdreno: boolean;
-          hasMali: boolean;
-          hasPowerVR: boolean;
-          supportsOpenCL: boolean;
-          gpuType: string;
-        }
-      | undefined,
+    gpuDetails: undefined as DeviceInfo['gpuDetails'],
   });
   const [hexagonInfo, setHexagonInfo] = useState<HexagonInfo[]>([]);
   const [expanded, setExpanded] = useState(false);
@@ -340,6 +329,28 @@ export const DeviceInfoCard = ({onDeviceInfo, testId}: Props) => {
                         : l10n.benchmark.deviceInfoCard.instructions.no}
                   </Text>
                 </View>
+                {Platform.OS === 'android' && (
+                  <View style={styles.deviceInfoRow}>
+                    <Text variant="labelSmall" style={styles.deviceInfoLabel}>
+                      {l10n.benchmark.deviceInfoCard.fields.vulkanSupport}
+                    </Text>
+                    <Text variant="bodySmall" style={styles.deviceInfoValue}>
+                      {deviceInfo.gpuDetails.supportsVulkan
+                        ? deviceInfo.gpuDetails.vulkanApiVersion &&
+                          deviceInfo.gpuDetails.vulkanApiVersion > 0
+                          ? `${l10n.benchmark.deviceInfoCard.instructions.yes} (${
+                              // eslint-disable-next-line no-bitwise
+                              deviceInfo.gpuDetails.vulkanApiVersion >> 22
+                            }.${
+                              // eslint-disable-next-line no-bitwise
+                              (deviceInfo.gpuDetails.vulkanApiVersion >> 12) &
+                              0x3ff
+                            })`
+                          : l10n.benchmark.deviceInfoCard.instructions.yes
+                        : l10n.benchmark.deviceInfoCard.instructions.no}
+                    </Text>
+                  </View>
+                )}
               </View>
             )}
 

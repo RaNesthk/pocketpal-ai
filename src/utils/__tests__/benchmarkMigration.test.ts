@@ -125,7 +125,7 @@ describe('benchmarkMigration', () => {
       const migratedResult = migrateBenchmarkResult(originalResult);
 
       expect(originalResult).toEqual(originalCopy);
-      expect(migratedResult.initSettings?.version).toBe('2.4');
+      expect(migratedResult.initSettings?.version).toBe('2.5');
     });
 
     it('should not migrate if already at current version', () => {
@@ -143,7 +143,7 @@ describe('benchmarkMigration', () => {
         modelName: 'Test Model',
         uuid: 'test-uuid',
         initSettings: {
-          version: '2.4',
+          version: '2.5',
           n_ctx: N_CONTEXT,
           n_batch: 512,
           n_ubatch: 256,
@@ -208,7 +208,7 @@ describe('benchmarkMigration', () => {
 
         expect(migrated.initSettings).toEqual({
           ...resultAt({}).initSettings,
-          version: '2.4',
+          version: '2.5',
           lazy_mode: 'auto',
         });
       });
@@ -217,7 +217,7 @@ describe('benchmarkMigration', () => {
         const migrated = migrateBenchmarkResult(resultAt({lazy_mode: 'on'}));
 
         expect(migrated.initSettings).toMatchObject({
-          version: '2.4',
+          version: '2.5',
           lazy_mode: 'on',
           no_extra_bufts: true,
         });
@@ -255,7 +255,7 @@ describe('benchmarkMigration', () => {
 
       expect(migratedResult.initSettings?.n_ctx).toBe(N_CONTEXT);
       expect(migratedResult.initSettings).not.toHaveProperty('n_context');
-      expect(migratedResult.initSettings?.version).toBe('2.4');
+      expect(migratedResult.initSettings?.version).toBe('2.5');
     });
   });
 
@@ -353,7 +353,7 @@ describe('benchmarkMigration', () => {
 
       expect(migratedResult.initSettings?.n_ctx).toBe(N_CONTEXT);
       expect(migratedResult.initSettings).not.toHaveProperty('n_context');
-      expect(migratedResult.initSettings?.version).toBe('2.4');
+      expect(migratedResult.initSettings?.version).toBe('2.5');
     });
   });
 });
