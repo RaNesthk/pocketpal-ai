@@ -11,6 +11,7 @@ const VENDORED_GGML = path.join(
   'ggml',
 );
 const HEXAGON_HEADER = path.join(VENDORED_GGML, 'include', 'ggml-hexagon.h');
+const VULKAN_HEADER = path.join(VENDORED_GGML, 'include', 'ggml-vulkan.h');
 const WHISPER_CPP = path.join(ROOT, 'node_modules', 'whisper.rn', 'cpp');
 const MAIN_APPLICATION = path.join(
   ROOT,
@@ -89,10 +90,18 @@ const whisperSetenvNames = setenvNames.filter(name =>
   name.startsWith('WSP_GGML_'),
 );
 
-const hexagonMustExport = MANIFEST.abis.flatMap(abi =>
+const backendMustExport = MANIFEST.abis.flatMap(abi =>
   abi.requiredSymbols
     .filter(rule => rule.kind === 'backend')
     .flatMap(rule => rule.mustExport),
+);
+const hexagonMustExport = backendMustExport.filter(
+  sym =>
+    sym.startsWith('ggml_backend_hexagon_') ||
+    sym === 'ggml_backend_is_hexagon',
+);
+const vulkanMustExport = backendMustExport.filter(sym =>
+  sym.startsWith('ggml_backend_vk_'),
 );
 
 describe('the parse itself', () => {
@@ -118,8 +127,15 @@ describe('the parse itself', () => {
     ).toEqual([]);
   });
 
-  it('finds the Hexagon symbols the payload gate requires', () => {
+  it('finds the Hexagon and Vulkan symbols the payload gate requires, and no other prefix', () => {
     expect(hexagonMustExport.length).toBe(2);
+    expect(vulkanMustExport.length).toBe(2);
+    expect(
+      backendMustExport.filter(
+        sym =>
+          !hexagonMustExport.includes(sym) && !vulkanMustExport.includes(sym),
+      ),
+    ).toEqual([]);
   });
 });
 
@@ -127,6 +143,13 @@ describe('names the app shares with the vendored ggml', () => {
   it('requires only Hexagon symbols the vendored header declares', () => {
     const header = fs.readFileSync(HEXAGON_HEADER, 'utf-8');
     for (const symbol of hexagonMustExport) {
+      expect(header).toMatch(new RegExp(`\\b${symbol}\\s*\\(`));
+    }
+  });
+
+  it('requires only Vulkan symbols the vendored header declares', () => {
+    const header = fs.readFileSync(VULKAN_HEADER, 'utf-8');
+    for (const symbol of vulkanMustExport) {
       expect(header).toMatch(new RegExp(`\\b${symbol}\\s*\\(`));
     }
   });

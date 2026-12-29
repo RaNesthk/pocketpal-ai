@@ -227,16 +227,26 @@ describe('bodyExtras (sampler forwarding)', () => {
 
   const settings = {
     temperature: 0.33,
+    dynatemp_range: 0.25,
+    dynatemp_exponent: 1.5,
     top_p: 0.77,
     top_k: 11,
     min_p: 0.11,
+    top_n_sigma: 1.2,
     typical_p: 0.91,
+    adaptive_target: 0.5,
+    adaptive_decay: 0.85,
+    min_keep: 2,
     xtc_threshold: 0.31,
     xtc_probability: 0.21,
     penalty_last_n: 41,
     penalty_repeat: 1.11,
     penalty_freq: 0.41,
     penalty_present: 0.51,
+    dry_multiplier: 0.8,
+    dry_base: 1.85,
+    dry_allowed_length: 3,
+    dry_penalty_last_n: 128,
     mirostat: 2,
     mirostat_tau: 4.1,
     mirostat_eta: 0.21,
@@ -265,6 +275,8 @@ describe('bodyExtras (sampler forwarding)', () => {
 
   it('spells every emitted sampler the way the server does', () => {
     const payload = samplerBody('llama.cpp', settings);
+    // adaptive_target / adaptive_decay were introduced after the b9976 capture.
+    const postCaptureNames = ['adaptive_target', 'adaptive_decay'];
 
     // Every send name is exercised, so a param added to the map without a
     // value here fails rather than going unchecked.
@@ -272,15 +284,32 @@ describe('bodyExtras (sampler forwarding)', () => {
       Object.values(llamaCppSendNames).sort(),
     );
     for (const name of Object.keys(payload)) {
+      if (postCaptureNames.includes(name)) {
+        continue;
+      }
       expect(serverSamplerNames).toContain(readNameOf[name]);
     }
   });
 
   it('lands each value under the name the server reports it back under', () => {
     const payload = samplerBody('llama.cpp', settings);
-    // The captured request set its own length and pre-dates n_probs
-    // forwarding, so those two values cannot be read back from it.
-    const notCaptured = ['n_predict', 'n_probs'];
+    // The captured request set its own length and pre-dates forwarding of
+    // n_probs and the newly added b13679 samplers, so those values cannot be
+    // read back from it.
+    const notCaptured = [
+      'n_predict',
+      'n_probs',
+      'dynatemp_range',
+      'dynatemp_exponent',
+      'top_n_sigma',
+      'adaptive_target',
+      'adaptive_decay',
+      'min_keep',
+      'dry_multiplier',
+      'dry_base',
+      'dry_allowed_length',
+      'dry_penalty_last_n',
+    ];
 
     for (const [param, wireName] of Object.entries(llamaCppSendNames)) {
       if (notCaptured.includes(param)) {
@@ -315,16 +344,26 @@ describe('bodyExtras (sampler forwarding)', () => {
   it('forwards exactly its own send map and nothing else', () => {
     expect(samplerBody('llama.cpp', settings)).toEqual({
       ...BASE_KEYS,
+      dynatemp_range: 0.25,
+      dynatemp_exponent: 1.5,
       n_probs: 3,
       top_k: 11,
       min_p: 0.11,
+      top_n_sigma: 1.2,
       typical_p: 0.91,
+      adaptive_target: 0.5,
+      adaptive_decay: 0.85,
+      min_keep: 2,
       xtc_threshold: 0.31,
       xtc_probability: 0.21,
       repeat_last_n: 41,
       repeat_penalty: 1.11,
       frequency_penalty: 0.41,
       presence_penalty: 0.51,
+      dry_multiplier: 0.8,
+      dry_base: 1.85,
+      dry_allowed_length: 3,
+      dry_penalty_last_n: 128,
       mirostat: 2,
       mirostat_tau: 4.1,
       mirostat_eta: 0.21,
@@ -378,16 +417,26 @@ describe.each(SERVER_TYPE_OPTIONS)('the %s token limit', serverType => {
 function settingsForEveryProfile(): Samplers {
   return {
     temperature: 0.7,
+    dynatemp_range: 0.25,
+    dynatemp_exponent: 1.5,
     top_p: 0.9,
     top_k: 10,
     min_p: 0.05,
+    top_n_sigma: 1.2,
     typical_p: 0.95,
+    adaptive_target: 0.5,
+    adaptive_decay: 0.85,
+    min_keep: 2,
     xtc_threshold: 0.1,
     xtc_probability: 0.2,
     penalty_last_n: 64,
     penalty_repeat: 1.2,
     penalty_freq: 0.4,
     penalty_present: 0.5,
+    dry_multiplier: 0.8,
+    dry_base: 1.85,
+    dry_allowed_length: 3,
+    dry_penalty_last_n: 128,
     mirostat: 2,
     mirostat_tau: 5,
     mirostat_eta: 0.1,

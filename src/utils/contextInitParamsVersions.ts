@@ -7,7 +7,7 @@ import {ContextParams} from 'llama.rn';
 import {ContextInitParams, LegacyContextInitParams} from './types';
 import {Platform} from 'react-native';
 
-export const CURRENT_CONTEXT_INIT_PARAMS_VERSION = '2.4';
+export const CURRENT_CONTEXT_INIT_PARAMS_VERSION = '2.5';
 
 export const createContextInitParams = (
   initParams: Omit<ContextParams, 'model'>,
@@ -195,6 +195,13 @@ export function migrateContextInitParams(
     }
 
     migratedParams.version = '2.4';
+  }
+
+  if (migratedParams.version === '2.4') {
+    // v2.5 exposes all llama.cpp b13679 context init parameters; optional
+    // fields remain undefined until explicitly configured by the user so
+    // llama.cpp / app tier defaults apply.
+    migratedParams.version = '2.5';
   }
 
   // Ensure the final version is set correctly

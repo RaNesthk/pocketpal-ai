@@ -202,7 +202,8 @@ const prepareCompletion = async ({
     serverStore.remoteReasoning,
   );
   const isReasoningCapable = reasoningCapability.isReasoning !== 'no';
-  cleanCompletionParams.reasoning_format = 'auto';
+  cleanCompletionParams.reasoning_format =
+    cleanCompletionParams.reasoning_format ?? 'auto';
   // The enable_thinking:false hint only matters for reasoning-capable models;
   // a non-reasoning model would just ignore it.
   if (isReasoningCapable && !cleanCompletionParams.enable_thinking) {
@@ -232,18 +233,27 @@ const prepareCompletion = async ({
   }
   // Never with thinking off: an off prompt still opens a think block on some
   // templates, which would arm the budget on the answer.
+  const loadedWindow = modelStore.activeModelCaps.effectiveContextLength;
+  const userBudget = cleanCompletionParams.thinking_budget_tokens;
+  const userBudgetMessage = cleanCompletionParams.thinking_budget_message;
   const reasoningBudget =
     modelStore.activeModel?.origin !== ModelOrigin.REMOTE &&
     isReasoningCapable &&
-    cleanCompletionParams.enable_thinking
-      ? reasoningBudgetTokens(modelStore.activeModelCaps.effectiveContextLength)
+    cleanCompletionParams.enable_thinking &&
+    loadedWindow !== undefined
+      ? userBudget !== undefined && userBudget >= 0
+        ? userBudget
+        : reasoningBudgetTokens(loadedWindow)
       : undefined;
   if (reasoningBudget === undefined) {
     delete cleanCompletionParams.thinking_budget_tokens;
     delete cleanCompletionParams.thinking_budget_message;
   } else {
     cleanCompletionParams.thinking_budget_tokens = reasoningBudget;
-    cleanCompletionParams.thinking_budget_message = REASONING_BUDGET_MESSAGE;
+    cleanCompletionParams.thinking_budget_message =
+      userBudgetMessage && userBudgetMessage.trim().length > 0
+        ? userBudgetMessage
+        : REASONING_BUDGET_MESSAGE;
   }
 
   // Create the empty AssistantTurn row in the store BEFORE the run

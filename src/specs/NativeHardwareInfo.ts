@@ -32,6 +32,8 @@ export interface GPUInfo {
   hasMali: boolean;
   hasPowerVR: boolean;
   supportsOpenCL: boolean;
+  supportsVulkan?: boolean;
+  vulkanApiVersion?: number;
   gpuType: string;
 }
 

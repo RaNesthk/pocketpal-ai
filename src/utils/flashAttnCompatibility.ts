@@ -8,7 +8,13 @@ import {CacheType, DraftConfig} from './types';
 import {getAvailableDevices} from './deviceSelection';
 
 export type FlashAttnType = 'auto' | 'on' | 'off';
-export type BackendType = 'metal' | 'opencl' | 'hexagon' | 'cpu' | 'blas';
+export type BackendType =
+  | 'metal'
+  | 'opencl'
+  | 'vulkan'
+  | 'hexagon'
+  | 'cpu'
+  | 'blas';
 
 /**
  * The flash-attention type a load sends when the user has not set one.
@@ -52,8 +58,13 @@ export async function inferBackendType(
       return 'hexagon';
     }
 
-    // Any other device on Android is assumed to be GPU (OpenCL/Vulkan)
-    // (e.g., "Adreno 730", "Mali-G78", etc.)
+    // Vulkan GPU backend (e.g., "Vulkan0")
+    if (deviceLower.startsWith('vulkan')) {
+      return 'vulkan';
+    }
+
+    // Any other device on Android is assumed to be GPU (OpenCL)
+    // (e.g., "Adreno 730", "GPUOpenCL", etc.)
     if (Platform.OS === 'android') {
       return 'opencl';
     }
@@ -69,27 +80,44 @@ export async function inferBackendType(
   }
 
   // Android: Check what's actually available
-  // Auto mode will use GPU if available, otherwise CPU
+  // Auto mode will use OpenCL or Vulkan if available, otherwise CPU
   const availableDevices = await getAvailableDevices();
-  const hasGpu = availableDevices.some(d => d.type === 'gpu');
+  const hasOpenCL = availableDevices.some(
+    d =>
+      !(
+        d.backend?.toLowerCase() === 'vulkan' ||
+        d.deviceName?.toLowerCase().startsWith('vulkan')
+      ) &&
+      (d.backend?.toLowerCase() === 'opencl' || d.type === 'gpu'),
+  );
+  if (hasOpenCL) {
+    return 'opencl';
+  }
 
-  if (hasGpu) {
-    return 'opencl'; // Auto mode uses OpenCL when GPU is available
+  const hasVulkan = availableDevices.some(
+    d =>
+      d.backend?.toLowerCase() === 'vulkan' ||
+      d.deviceName?.toLowerCase().startsWith('vulkan'),
+  );
+  if (hasVulkan) {
+    return 'vulkan';
   }
 
   return 'cpu'; // Fallback to CPU when no GPU
 }
 
 /**
- * Check if a cache type is quantized (not F16/F32)
+ * Check if a cache type is quantized (not F16/F32/BF16)
  */
 function isQuantizedCacheType(cacheType: CacheType | string): boolean {
-  // F16 and F32 are non-quantized, everything else is quantized
+  // F16, F32, and BF16 are non-quantized, everything else is quantized
   return (
     cacheType !== CacheType.F16 &&
     cacheType !== CacheType.F32 &&
+    cacheType !== CacheType.BF16 &&
     cacheType !== 'f16' &&
-    cacheType !== 'f32'
+    cacheType !== 'f32' &&
+    cacheType !== 'bf16'
   );
 }
 
@@ -117,53 +145,37 @@ export function isCacheTypeVSafe(
     };
   }
 
-  // flash_attn: 'on' + quantized V = ✅ Safe (if backend supports FA)
-  if (flashAttnType === 'on') {
-    // OpenCL doesn't support flash attention at all
-    if (backend === 'opencl') {
-      return {
-        safe: false,
-        reason:
-          'OpenCL does not support flash attention (required for quantized V cache)',
-      };
-    }
-    // Hexagon support is device-dependent but 'on' should work if supported
-    if (backend === 'hexagon') {
-      return {
-        safe: false,
-        reason:
-          'Hexagon flash attention support varies by device (use "off" with F16/F32 for safety)',
-      };
-    }
-    // Metal, CPU, BLAS: safe with 'on'
-    return {safe: true};
-  }
-
-  // flashAttnType === 'auto'
-  // flash_attn: 'auto' + quantized V = ⚠️ Risky
-
-  // OpenCL + 'auto' + quantized V = ❌ ERROR
-  // (auto-disables FA, then quantized V check fails)
+  // flash_attn: 'on' or 'auto' + quantized V
+  // In llama.cpp b13679, llama-context.cpp promotes 'auto' to 'on' whenever V cache is quantized.
   if (backend === 'opencl') {
+    const isSupportedOpenCLV =
+      cacheTypeV === CacheType.Q8_0 ||
+      cacheTypeV === CacheType.Q4_0 ||
+      cacheTypeV === 'q8_0' ||
+      cacheTypeV === 'q4_0';
+    if (isSupportedOpenCLV) {
+      return {safe: true};
+    }
     return {
       safe: false,
       reason:
-        'OpenCL auto-disables flash attention, quantized V cache will fail at runtime',
+        'OpenCL flash attention only supports F16, F32, Q8_0, and Q4_0 V cache',
     };
   }
 
-  // Hexagon + 'auto' + quantized V = ⚠️ Risky
-  // (depends on device FA support; will error if not supported)
   if (backend === 'hexagon') {
+    const isSupportedHexagonV =
+      cacheTypeV === CacheType.Q8_0 || cacheTypeV === 'q8_0';
+    if (isSupportedHexagonV) {
+      return {safe: true};
+    }
     return {
       safe: false,
-      reason:
-        'Hexagon flash attention support varies by device; quantized V cache may fail at runtime',
+      reason: 'Hexagon flash attention only supports F16 and Q8_0 V cache',
     };
   }
 
-  // Metal, CPU, BLAS + 'auto' + quantized V = ✅ Safe
-  // These backends reliably support flash attention with 'auto'
+  // Metal, Vulkan, CPU, BLAS: safe with all quantized V types
   return {safe: true};
 }
 
@@ -197,6 +209,7 @@ export function getAllowedCacheTypeVOptions(
 }> {
   const allOptions = [
     {value: CacheType.F16, label: 'F16 (Default)'},
+    {value: CacheType.BF16, label: 'BF16'},
     {value: CacheType.F32, label: 'F32'},
     {value: CacheType.Q8_0, label: 'Q8_0'},
     {value: CacheType.Q5_1, label: 'Q5_1'},
@@ -230,6 +243,7 @@ export function getAllowedCacheTypeKOptions(
 }> {
   const allOptions = [
     {value: CacheType.F16, label: 'F16 (Default)'},
+    {value: CacheType.BF16, label: 'BF16'},
     {value: CacheType.F32, label: 'F32'},
     {value: CacheType.Q8_0, label: 'Q8_0'},
     {value: CacheType.Q5_1, label: 'Q5_1'},

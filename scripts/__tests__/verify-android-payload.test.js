@@ -120,12 +120,22 @@ function patchedElf(lib) {
  * reader that keys off name substrings rather than the declared names would
  * reach a different verdict.
  */
+function vulkanDynsym() {
+  return buildElf([
+    {name: 'ggml_backend_vk_reg', defined: true},
+    {name: CORE_PATCH_MARKER, defined: true},
+    {name: 'lm_ggml_backend_reg_count', defined: true},
+    {name: 'malloc', defined: false},
+  ]);
+}
+
 function hexagonDynsym({withRequired = true} = {}) {
   const symbols = [];
   if (withRequired) {
     for (const name of REQUIRED_HEXAGON_SYMBOLS) {
       symbols.push({name, defined: true});
     }
+    symbols.push({name: 'ggml_backend_vk_reg', defined: true});
   }
   symbols.push({name: CORE_PATCH_MARKER, defined: true});
   for (const name of REQUIRED_HEXAGON_SYMBOLS) {
@@ -163,10 +173,13 @@ function conformingEntries(prefix = '') {
   const entries = {};
   for (const abi of manifest.abis) {
     for (const lib of abi.requiredLibs) {
-      entries[`${prefix}lib/${abi.abi}/${lib}`] =
-        /_hexagon/.test(lib) && !isJniWrapper(lib)
-          ? hexagonDynsym()
-          : patchedElf(lib);
+      if (/_hexagon/.test(lib) && !isJniWrapper(lib)) {
+        entries[`${prefix}lib/${abi.abi}/${lib}`] = hexagonDynsym();
+      } else if (/_vulkan/.test(lib) && !isJniWrapper(lib)) {
+        entries[`${prefix}lib/${abi.abi}/${lib}`] = vulkanDynsym();
+      } else {
+        entries[`${prefix}lib/${abi.abi}/${lib}`] = patchedElf(lib);
+      }
     }
     for (const asset of abi.requiredAssets) {
       entries[`${prefix}${asset}`] = buildDspStub();
@@ -232,7 +245,7 @@ describe('the variant allowlist', () => {
     const {status, output} = runGate(['--print-variants']);
     expect(status).toBe(0);
     expect(output.trim()).toBe(
-      'rnllama,rnllama_v8,rnllama_v8_2,rnllama_v8_2_dotprod,rnllama_v8_2_dotprod_i8mm,rnllama_v8_2_dotprod_i8mm_hexagon_opencl,rnllama_x86_64',
+      'rnllama,rnllama_v8,rnllama_v8_2,rnllama_v8_2_dotprod,rnllama_v8_2_dotprod_i8mm,rnllama_v8_2_dotprod_i8mm_hexagon_opencl,rnllama_v8_2_dotprod_vulkan,rnllama_x86_64',
     );
   });
 

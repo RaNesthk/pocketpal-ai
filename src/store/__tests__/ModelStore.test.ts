@@ -3911,14 +3911,57 @@ describe('ModelStore', () => {
       expect(effective.use_mmap).toBe(true); // Should be boolean for llama.rn compatibility
     });
 
-    it('always sends lazy reads on, whatever the stored settings hold', async () => {
+    it('defaults lazy_mode to on and honors explicit overrides', async () => {
       const stored = modelStore.contextInitParams;
-      modelStore.contextInitParams = {...stored, lazy_mode: 'off'};
+      modelStore.contextInitParams = {...stored};
+      delete modelStore.contextInitParams.lazy_mode;
 
-      const effective = await modelStore.getEffectiveContextInitParams();
+      const defaulted = await modelStore.getEffectiveContextInitParams();
+      expect(defaulted.lazy_mode).toBe('on');
+
+      modelStore.contextInitParams = {...stored, lazy_mode: 'off'};
+      const overridden = await modelStore.getEffectiveContextInitParams();
       modelStore.contextInitParams = stored;
 
-      expect(effective.lazy_mode).toBe('on');
+      expect(overridden.lazy_mode).toBe('off');
+    });
+
+    it('sets, forwards, and resets advanced llama.cpp context init params', async () => {
+      const stored = modelStore.contextInitParams;
+      modelStore.setContextInitParam('n_threads_batch', 6);
+      modelStore.setContextInitParam('rope_scaling_type', 'yarn');
+      modelStore.setContextInitParam('no_kv_offload', true);
+      modelStore.setContextInitParam('n_cpu_moe', 4);
+      modelStore.setContextInitParam('spec_type', 'draft-simple');
+      modelStore.setContextInitParam('state_cache_budget_mb', 256);
+      modelStore.setContextInitParam('cpu_mask', '   ');
+
+      const effective = await modelStore.getEffectiveContextInitParams(
+        undefined,
+        {mode: 'embedded'},
+      );
+      expect(effective.n_threads_batch).toBe(6);
+      expect(effective.rope_scaling_type).toBe('yarn');
+      expect(effective.no_kv_offload).toBe(true);
+      expect(effective.n_cpu_moe).toBe(4);
+      expect(effective.spec_type).toBe('draft-simple');
+      expect(effective.state_cache_budget_mb).toBe(256);
+      expect(effective.cpu_mask).toBeUndefined();
+      expect(modelStore.memoryEstimateSettings.state_cache_budget_mb).toBe(256);
+
+      modelStore.resetAdvancedContextParams();
+      expect(modelStore.contextInitParams.n_threads_batch).toBeUndefined();
+      expect(modelStore.contextInitParams.rope_scaling_type).toBeUndefined();
+      expect(modelStore.contextInitParams.no_kv_offload).toBeUndefined();
+      expect(modelStore.contextInitParams.n_cpu_moe).toBeUndefined();
+      expect(modelStore.contextInitParams.spec_type).toBeUndefined();
+      expect(
+        modelStore.contextInitParams.state_cache_budget_mb,
+      ).toBeUndefined();
+      expect(modelStore.contextInitParams.kv_unified).toBe(true);
+      expect(modelStore.contextInitParams.n_parallel).toBe(1);
+
+      modelStore.contextInitParams = stored;
     });
 
     it('should maintain backward compatibility with getEffectiveInitSettings', async () => {

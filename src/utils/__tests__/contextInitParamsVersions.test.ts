@@ -167,7 +167,7 @@ describe('contextInitParamsVersions', () => {
 
       const migrated = migrateContextInitParams(v20Params);
 
-      expect(migrated.version).toBe('2.4');
+      expect(migrated.version).toBe('2.5');
       expect(migrated.image_max_tokens).toBe(512);
       expect(migrated.no_extra_bufts).toBe(false);
     });
@@ -191,7 +191,7 @@ describe('contextInitParamsVersions', () => {
 
       const migrated = migrateContextInitParams(v20ParamsWithTokens);
 
-      expect(migrated.version).toBe('2.4');
+      expect(migrated.version).toBe('2.5');
       expect(migrated.image_max_tokens).toBe(1024); // Should preserve custom value
     });
 
@@ -215,7 +215,7 @@ describe('contextInitParamsVersions', () => {
 
       const migrated = migrateContextInitParams(v22Params);
 
-      expect(migrated.version).toBe('2.4');
+      expect(migrated.version).toBe('2.5');
       // Feature OFF for upgraded records; no spec_draft_* forwarded.
       expect(migrated.speculativeEnabled).toBe(false);
       expect(migrated.spec_draft_n_max).toBeUndefined();
@@ -250,13 +250,41 @@ describe('contextInitParamsVersions', () => {
 
       const migrated = migrateContextInitParams(v22ParamsSpeculative);
 
-      expect(migrated.version).toBe('2.4');
+      expect(migrated.version).toBe('2.5');
       expect(migrated.speculativeEnabled).toBe(true);
+    });
+
+    it('should migrate from v2.4 to v2.5 preserving existing fields and omitting unset optional params', () => {
+      const v24Params = {
+        version: '2.4',
+        n_ctx: 4096,
+        n_batch: 512,
+        n_ubatch: 512,
+        n_threads: 4,
+        cache_type_k: CacheType.F16,
+        cache_type_v: CacheType.F16,
+        n_gpu_layers: 99,
+        use_mlock: false,
+        use_mmap: 'true' as const,
+        kv_unified: true,
+        n_parallel: 1,
+        image_max_tokens: 512,
+        no_extra_bufts: false,
+        speculativeEnabled: false,
+        rope_freq_base: 10000,
+      };
+
+      const migrated = migrateContextInitParams(v24Params);
+
+      expect(migrated.version).toBe('2.5');
+      expect(migrated.rope_freq_base).toBe(10000);
+      expect(migrated.n_threads_batch).toBeUndefined();
+      expect(migrated.no_kv_offload).toBeUndefined();
     });
   });
 
   describe('lazy_mode', () => {
-    it("migrates a 2.3 record to 2.4 with lazy_mode 'auto'", () => {
+    it("migrates a 2.3 record to 2.5 with lazy_mode 'auto'", () => {
       const v23Params = {
         version: '2.3',
         n_ctx: 2048,
@@ -277,7 +305,7 @@ describe('contextInitParamsVersions', () => {
 
       expect(migrateContextInitParams(v23Params)).toEqual({
         ...v23Params,
-        version: '2.4',
+        version: '2.5',
         lazy_mode: 'auto',
       });
     });

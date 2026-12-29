@@ -225,6 +225,44 @@ describe('modelSettings', () => {
       expect(result.isValid).toBe(false);
       expect(result.errors.n_predict).toBe('Value must be at least -1');
     });
+
+    it('validates decimal strings accurately instead of truncating with parseInt', () => {
+      expect(
+        validateNumericField(
+          '0.75',
+          COMPLETION_PARAMS_METADATA.top_p!.validation,
+        ).isValid,
+      ).toBe(true);
+      expect(
+        validateNumericField(
+          '1.05',
+          COMPLETION_PARAMS_METADATA.top_p!.validation,
+        ).isValid,
+      ).toBe(false);
+    });
+
+    it('validates json_schema and logit_bias as JSON when non-empty', () => {
+      expect(
+        validateCompletionSettings({
+          json_schema: '',
+          logit_bias: '' as any,
+          thinking_budget_tokens: '' as any,
+        }).isValid,
+      ).toBe(true);
+      expect(
+        validateCompletionSettings({
+          json_schema: '{"type":"object"}',
+          logit_bias: '[[15043, 1.0]]' as any,
+        }).isValid,
+      ).toBe(true);
+      const invalid = validateCompletionSettings({
+        json_schema: '{bad json',
+        logit_bias: 'not json' as any,
+      });
+      expect(invalid.isValid).toBe(false);
+      expect(invalid.errors.json_schema).toBe('Please enter valid JSON');
+      expect(invalid.errors.logit_bias).toBe('Please enter valid JSON');
+    });
   });
 
   describe('COMPLETION_PARAMS_METADATA', () => {

@@ -160,7 +160,11 @@ function openersAt(code: string, offset: number): Opener[] {
     const c = code[i];
     if (c === '{') {
       stack.push({
-        head: code.slice(headStart, i).replace(/\s+/g, ' ').trim(),
+        head: code
+          .slice(headStart, i)
+          .replace(/^\s*#.*$/gm, '')
+          .replace(/\s+/g, ' ')
+          .trim(),
         bodyStart: i + 1,
       });
       headStart = i + 1;
@@ -265,10 +269,23 @@ const installedPrograms = fs
     ),
   )
   .sort();
-const installedCpp = fs.readFileSync(
+const openclOpsDir = path.join(OPENCL_DIR, 'ops');
+const installedCppFiles = [
   path.join(OPENCL_DIR, 'ggml-opencl.cpp'),
-  'utf-8',
-);
+  ...(fs.existsSync(path.join(OPENCL_DIR, 'cl-common.cpp'))
+    ? [path.join(OPENCL_DIR, 'cl-common.cpp')]
+    : []),
+  ...(fs.existsSync(openclOpsDir)
+    ? fs
+        .readdirSync(openclOpsDir)
+        .filter(name => name.endsWith('.cpp'))
+        .sort()
+        .map(name => path.join(openclOpsDir, name))
+    : []),
+].map(file => ({
+  name: path.relative(OPENCL_DIR, file),
+  source: fs.readFileSync(file, 'utf-8'),
+}));
 
 describe('the parse itself', () => {
   it('finds integer-dot programs in the installed llama.rn', () => {
@@ -277,13 +294,22 @@ describe('the parse itself', () => {
 
   it('finds a load site for every integer-dot program', () => {
     expect(
-      installedPrograms.filter(p => loadSiteCount(installedCpp, p) === 0),
+      installedPrograms.filter(
+        p =>
+          installedCppFiles.reduce(
+            (sum, file) => sum + loadSiteCount(file.source, p),
+            0,
+          ) === 0,
+      ),
     ).toEqual([]);
   });
 
-  it('balances the braces of ggml-opencl.cpp', () => {
-    const code = stripComments(installedCpp);
-    expect(openersAt(code, code.length)).toEqual([]);
+  it('balances the braces of ggml-opencl sources', () => {
+    const unbalanced = installedCppFiles.filter(file => {
+      const code = stripComments(file.source);
+      return openersAt(code, code.length).length > 0;
+    });
+    expect(unbalanced.map(f => f.name)).toEqual([]);
   });
 
   it('treats an #ifdef-guarded builtin call as guarded', () => {
@@ -294,7 +320,12 @@ describe('the parse itself', () => {
 
 describe('installed llama.rn ggml-opencl', () => {
   it('loads every integer-dot program only when the device has integer dot', () => {
-    expect(ungatedIntegerDotLoads(installedCpp, installedPrograms)).toEqual([]);
+    const ungated = installedCppFiles.flatMap(file =>
+      ungatedIntegerDotLoads(file.source, installedPrograms).map(
+        program => `${file.name}: ${program}`,
+      ),
+    );
+    expect(ungated).toEqual([]);
   });
 });
 

@@ -380,4 +380,18 @@ describe('useChatSession reasoning budget', () => {
     expect(stored).not.toHaveProperty('thinking_budget_tokens');
     expect(stored).not.toHaveProperty('thinking_budget_message');
   });
+
+  it('respects explicit user thinking_budget_tokens and message when a local window is loaded', async () => {
+    setSettings({
+      enable_thinking: true,
+      thinking_budget_tokens: 99,
+      thinking_budget_message: 'custom',
+    });
+    useLocalModel();
+    loadWindow(2048);
+    const captured = captureCompletionParams();
+    await send();
+    expect(captured.current.thinking_budget_tokens).toBe(99);
+    expect(captured.current.thinking_budget_message).toBe('custom');
+  });
 });

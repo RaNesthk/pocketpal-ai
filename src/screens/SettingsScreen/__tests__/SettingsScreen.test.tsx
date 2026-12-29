@@ -28,6 +28,7 @@ import {
   ASR_INSUFFICIENT_STORAGE,
   ASR_TIERS,
 } from '../../../services/asr';
+import {CacheType} from '../../../utils/types';
 
 jest.useFakeTimers();
 
@@ -1768,6 +1769,227 @@ describe('SettingsScreen', () => {
 
       expect(visibleMenus(UNSAFE_getAllByType)).toHaveLength(0);
       expect(searchProviderStore.setActiveProvider).not.toHaveBeenCalled();
+    });
+  });
+
+  describe('Vulkan and all llama.cpp parameters', () => {
+    it('shows Vulkan option and experimental note on Android when selected', async () => {
+      const originalOS = Platform.OS;
+      const originalSettings = {...modelStore.contextInitParams};
+      Platform.OS = 'android';
+      (getBackendDevicesInfo as jest.Mock).mockResolvedValue([
+        {
+          backend: 'Vulkan',
+          type: 'igpu',
+          deviceName: 'Vulkan0',
+          maxMemorySize: 0,
+        },
+      ]);
+      runInAction(() => {
+        modelStore.contextInitParams.devices = ['Vulkan0'];
+        modelStore.contextInitParams.n_gpu_layers = 99;
+      });
+      try {
+        const {getByTestId} = render(<SettingsScreen />, {
+          withSafeArea: true,
+          withNavigation: true,
+        });
+        await waitFor(() => {
+          expect(
+            getByTestId('device-option-vulkan').props.accessibilityState
+              .checked,
+          ).toBe(true);
+        });
+        expect(getByTestId('vulkan-experimental-note')).toBeTruthy();
+
+        act(() => {
+          fireEvent.press(getByTestId('device-option-cpu'));
+          fireEvent.press(getByTestId('device-option-vulkan'));
+        });
+        expect(modelStore.setDevices).toHaveBeenLastCalledWith(['Vulkan0']);
+      } finally {
+        Platform.OS = originalOS;
+        runInAction(() => {
+          modelStore.contextInitParams = originalSettings;
+        });
+        (getBackendDevicesInfo as jest.Mock).mockReset().mockResolvedValue([]);
+      }
+    });
+
+    it('expands All llama.cpp Parameters accordion, updates a param, and resets', () => {
+      const {getByTestId} = render(<SettingsScreen />, {
+        withSafeArea: true,
+        withNavigation: true,
+      });
+
+      fireEvent.press(getByTestId('all-llamacpp-params-accordion'));
+      fireEvent.changeText(getByTestId('n-threads-batch-input'), '6');
+      expect(modelStore.setContextInitParam).toHaveBeenCalledWith(
+        'n_threads_batch',
+        6,
+      );
+
+      fireEvent.press(getByTestId('reset-advanced-llamacpp-params-btn'));
+      expect(modelStore.resetAdvancedContextParams).toHaveBeenCalled();
+    });
+  });
+
+  describe('Android GPU and NPU flash attention', () => {
+    const openAdvanced = async (getByTestId: any, getByText: any) => {
+      fireEvent.press(getByText('Advanced Settings'));
+      await waitFor(() => {
+        expect(getByTestId('flash-attn-on')).toBeTruthy();
+      });
+    };
+
+    it('enables Auto, On, and Off flash attention options for OpenCL GPU on Android', async () => {
+      const originalOS = Platform.OS;
+      const originalSettings = {...modelStore.contextInitParams};
+      Platform.OS = 'android';
+      (getBackendDevicesInfo as jest.Mock).mockResolvedValue([
+        {
+          backend: 'OpenCL',
+          type: 'gpu',
+          deviceName: 'Adreno (TM) 840',
+          maxMemorySize: 0,
+        },
+      ]);
+      runInAction(() => {
+        modelStore.contextInitParams.devices = ['Adreno (TM) 840'];
+        modelStore.contextInitParams.n_gpu_layers = 99;
+        modelStore.contextInitParams.flash_attn_type = 'off';
+      });
+      try {
+        const {getByTestId, getByText} = render(<SettingsScreen />, {
+          withSafeArea: true,
+          withNavigation: true,
+        });
+        await waitFor(() => {
+          expect(
+            getByTestId('device-option-gpu').props.accessibilityState.checked,
+          ).toBe(true);
+        });
+        await openAdvanced(getByTestId, getByText);
+        expect(
+          getByTestId('flash-attn-auto').props.accessibilityState?.disabled,
+        ).toBeFalsy();
+        expect(
+          getByTestId('flash-attn-on').props.accessibilityState?.disabled,
+        ).toBeFalsy();
+        expect(
+          getByTestId('flash-attn-off').props.accessibilityState?.disabled,
+        ).toBeFalsy();
+        act(() => {
+          fireEvent.press(getByTestId('flash-attn-on'));
+        });
+        expect(modelStore.setFlashAttnType).toHaveBeenCalledWith('on');
+      } finally {
+        Platform.OS = originalOS;
+        runInAction(() => {
+          modelStore.contextInitParams = originalSettings;
+        });
+        (getBackendDevicesInfo as jest.Mock).mockReset().mockResolvedValue([]);
+      }
+    });
+
+    it('enables Auto, On, and Off flash attention options for Hexagon NPU on Android', async () => {
+      const originalOS = Platform.OS;
+      const originalSettings = {...modelStore.contextInitParams};
+      Platform.OS = 'android';
+      (getBackendDevicesInfo as jest.Mock).mockResolvedValue([
+        {
+          backend: 'HTP',
+          type: 'accel',
+          deviceName: 'HTP0',
+          maxMemorySize: 0,
+        },
+      ]);
+      runInAction(() => {
+        modelStore.contextInitParams.devices = ['HTP0'];
+        modelStore.contextInitParams.n_gpu_layers = 99;
+        modelStore.contextInitParams.flash_attn_type = 'off';
+      });
+      try {
+        const {getByTestId, getByText} = render(<SettingsScreen />, {
+          withSafeArea: true,
+          withNavigation: true,
+        });
+        await waitFor(() => {
+          expect(
+            getByTestId('device-option-hexagon').props.accessibilityState
+              .checked,
+          ).toBe(true);
+        });
+        await openAdvanced(getByTestId, getByText);
+        expect(
+          getByTestId('flash-attn-auto').props.accessibilityState?.disabled,
+        ).toBeFalsy();
+        expect(
+          getByTestId('flash-attn-on').props.accessibilityState?.disabled,
+        ).toBeFalsy();
+        expect(
+          getByTestId('flash-attn-off').props.accessibilityState?.disabled,
+        ).toBeFalsy();
+        act(() => {
+          fireEvent.press(getByTestId('flash-attn-on'));
+        });
+        expect(modelStore.setFlashAttnType).toHaveBeenCalledWith('on');
+      } finally {
+        Platform.OS = originalOS;
+        runInAction(() => {
+          modelStore.contextInitParams = originalSettings;
+        });
+        (getBackendDevicesInfo as jest.Mock).mockReset().mockResolvedValue([]);
+      }
+    });
+
+    it('resets incompatible Q4_0 V cache to F16 when switching from OpenCL to Hexagon with flash attention on', async () => {
+      const originalOS = Platform.OS;
+      const originalSettings = {...modelStore.contextInitParams};
+      Platform.OS = 'android';
+      (getBackendDevicesInfo as jest.Mock).mockResolvedValue([
+        {
+          backend: 'OpenCL',
+          type: 'gpu',
+          deviceName: 'Adreno (TM) 840',
+          maxMemorySize: 0,
+        },
+        {
+          backend: 'HTP',
+          type: 'accel',
+          deviceName: 'HTP0',
+          maxMemorySize: 0,
+        },
+      ]);
+      runInAction(() => {
+        modelStore.contextInitParams.devices = ['Adreno (TM) 840'];
+        modelStore.contextInitParams.n_gpu_layers = 99;
+        modelStore.contextInitParams.flash_attn_type = 'on';
+        modelStore.contextInitParams.cache_type_v = CacheType.Q4_0;
+      });
+      try {
+        const {getByTestId} = render(<SettingsScreen />, {
+          withSafeArea: true,
+          withNavigation: true,
+        });
+        await waitFor(() => {
+          expect(
+            getByTestId('device-option-gpu').props.accessibilityState.checked,
+          ).toBe(true);
+        });
+        act(() => {
+          fireEvent.press(getByTestId('device-option-hexagon'));
+        });
+        expect(modelStore.setDevices).toHaveBeenLastCalledWith(['HTP0']);
+        expect(modelStore.setFlashAttnType).not.toHaveBeenCalled();
+        expect(modelStore.setCacheTypeV).toHaveBeenCalledWith(CacheType.F16);
+      } finally {
+        Platform.OS = originalOS;
+        runInAction(() => {
+          modelStore.contextInitParams = originalSettings;
+        });
+        (getBackendDevicesInfo as jest.Mock).mockReset().mockResolvedValue([]);
+      }
     });
   });
 });

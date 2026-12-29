@@ -1,5 +1,208 @@
+diff --git a/node_modules/llama.rn/android/build.gradle b/node_modules/llama.rn/android/build.gradle
+index 974aa85..b153b7c 100644
+--- a/node_modules/llama.rn/android/build.gradle
++++ b/node_modules/llama.rn/android/build.gradle
+@@ -158,6 +158,18 @@ android {
+       cmakeArgs += ["-DRNLLAMA_ANDROID_VARIANTS=${rnllamaVariants}"]
+     }
+ 
++    // Android Vulkan backend (ggml-vulkan). Only available when building from source.
++    def rnllamaVulkanProp = project.findProperty("rnllamaVulkan") ?: rootProject.findProperty("rnllamaVulkan")
++    def rnllamaVulkan = rnllamaVulkanProp?.toString()?.toBoolean() ?: false
++    if (rnllamaVulkan) {
++      if (isRNLlamaBuildFromSource) {
++        println("🧪 Building the Android Vulkan backend")
++        cmakeArgs += ["-DRNLLAMA_VULKAN=ON"]
++      } else {
++        println("⚠️  rnllamaVulkan needs rnllamaBuildFromSource=true — ignoring")
++      }
++    }
++
+     if (hexagonPresent) {
+       println("✅ Hexagon SDK detected — enabling DSP build")
+       cmakeArgs += [
+diff --git a/node_modules/llama.rn/android/src/main/CMakeLists.txt b/node_modules/llama.rn/android/src/main/CMakeLists.txt
+index f3178fd..88af5bc 100644
+--- a/node_modules/llama.rn/android/src/main/CMakeLists.txt
++++ b/node_modules/llama.rn/android/src/main/CMakeLists.txt
+@@ -21,6 +21,7 @@ find_library(LOG_LIB log)
+ 
+ # If building from source, include the rnllama library build
+ option(RNLLAMA_BUILD_FROM_SOURCE "Build rnllama libraries from source" OFF)
++option(RNLLAMA_VULKAN "Enable Android Vulkan backend (ggml-vulkan)" OFF)
+ 
+ if (RNLLAMA_BUILD_FROM_SOURCE)
+     message(STATUS "Building rnllama libraries from source")
+@@ -63,6 +64,11 @@ function(build_rnllama_jni jni_name rnllama_name arch cpu_flags)
+         set(ENABLE_HEXAGON ON)
+     endif ()
+ 
++    set(ENABLE_VULKAN OFF)
++    if (RNLLAMA_VULKAN AND (${rnllama_name} MATCHES ".*_vulkan$" OR ${rnllama_name} STREQUAL "rnllama_v8_2_dotprod_i8mm_hexagon_opencl"))
++        set(ENABLE_VULKAN ON)
++    endif ()
++
+     # Create the shared library with JNI wrapper
+     add_library(
+         ${jni_name}
+@@ -134,6 +140,10 @@ function(build_rnllama_jni jni_name rnllama_name arch cpu_flags)
+         target_compile_options(${jni_name} PRIVATE -DGGML_USE_HEXAGON)
+     endif()
+ 
++    if (ENABLE_VULKAN)
++        target_compile_options(${jni_name} PRIVATE -DGGML_USE_VULKAN)
++    endif()
++
+ 
+     # Optimize JNI wrapper
+     target_compile_options(${jni_name} PRIVATE -O3 -DNDEBUG)
+@@ -158,6 +168,9 @@ if (ANDROID_ABI AND ANDROID_ABI STREQUAL "arm64-v8a")
+     build_rnllama_jni("rnllama_jni_v8_2_i8mm" "rnllama_v8_2_i8mm" "arm" "-march=armv8.2-a+i8mm")
+     build_rnllama_jni("rnllama_jni_v8_2_dotprod_i8mm" "rnllama_v8_2_dotprod_i8mm" "arm" "-march=armv8.2-a+dotprod+i8mm")
+     build_rnllama_jni("rnllama_jni_v8_2_dotprod_i8mm_hexagon_opencl" "rnllama_v8_2_dotprod_i8mm_hexagon_opencl" "arm" "-march=armv8.2-a+dotprod+i8mm")
++    if (RNLLAMA_VULKAN)
++        build_rnllama_jni("rnllama_jni_v8_2_dotprod_vulkan" "rnllama_v8_2_dotprod_vulkan" "arm" "-march=armv8.2-a+dotprod")
++    endif ()
+ 
+     # https://github.com/ggerganov/llama.cpp/blob/master/docs/android.md#cross-compile-using-android-ndk
+     # llama.cpp will deal with the cpu features
+diff --git a/node_modules/llama.rn/android/src/main/cmake/rnllama-vulkan.cmake b/node_modules/llama.rn/android/src/main/cmake/rnllama-vulkan.cmake
+new file mode 100644
+index 0000000..f0b9977
+--- /dev/null
++++ b/node_modules/llama.rn/android/src/main/cmake/rnllama-vulkan.cmake
+@@ -0,0 +1,129 @@
++# ggml-vulkan for the Android Vulkan backend (RNLLAMA_VULKAN).
++#
++# Uses llama.cpp b13679's runtime shaderc compilation architecture:
++#   - builds ggml-vulkan::shaderc via upstream cmake/shaderc.cmake
++#   - builds vulkan-shaders-gen on the host compiler to emit variant metadata
++#   - embeds GLSL shader sources via upstream cmake/embed-shader-sources.cmake
++#
++# Sets in caller's scope:
++#   RNLLAMA_VULKAN_SOURCES       ggml-vulkan sources + generated shader sources
++#   RNLLAMA_VULKAN_INCLUDE_DIRS  generated header dir + vendored Vulkan headers + ggml-vulkan dir
++#   RNLLAMA_VULKAN_LIBRARIES     ggml-vulkan::shaderc + libvulkan.so
++#   RNLLAMA_VULKAN_DEFINITIONS   GGML_USE_VULKAN
++include_guard(GLOBAL)
++
++function(rnllama_vulkan_setup)
++    set(_vk_dir     "${RNLLAMA_GGML_VULKAN_DIR}")
++    set(_shader_dir "${_vk_dir}/vulkan-shaders")
++    set(_out_dir    "${CMAKE_CURRENT_BINARY_DIR}/ggml-vulkan")
++
++    if (NOT EXISTS "${_vk_dir}/ggml-vulkan.cpp")
++        message(FATAL_ERROR
++            "RNLLAMA_VULKAN requires ggml-vulkan sources at ${_vk_dir}. "
++            "Run ./scripts/setup-llama-vulkan.sh first.")
++    endif()
++    if (NOT EXISTS "${RNLLAMA_VULKAN_HEADERS_DIR}/include/vulkan/vulkan.hpp")
++        message(FATAL_ERROR
++            "RNLLAMA_VULKAN requires Vulkan-Headers at ${RNLLAMA_VULKAN_HEADERS_DIR}. "
++            "Run ./scripts/setup-llama-vulkan.sh first.")
++    endif()
++
++    find_package(Threads REQUIRED)
++    include(ExternalProject)
++    if (NOT CMAKE_INSTALL_LIBDIR)
++        set(CMAKE_INSTALL_LIBDIR "lib")
++    endif()
++    include("${_vk_dir}/cmake/shaderc.cmake")
++    ggml_vk_add_shaderc()
++
++    # vulkan-shaders-gen is a host tool: build it with the host compiler.
++    find_program(RNLLAMA_HOST_C_COMPILER   NAMES gcc clang   NO_CMAKE_FIND_ROOT_PATH)
++    find_program(RNLLAMA_HOST_CXX_COMPILER NAMES g++ clang++ NO_CMAKE_FIND_ROOT_PATH)
++    if (NOT RNLLAMA_HOST_C_COMPILER OR NOT RNLLAMA_HOST_CXX_COMPILER)
++        message(FATAL_ERROR "RNLLAMA_VULKAN needs a host C/C++ compiler to build vulkan-shaders-gen")
++    endif()
++    set(HOST_C_COMPILER   "${RNLLAMA_HOST_C_COMPILER}")
++    set(HOST_CXX_COMPILER "${RNLLAMA_HOST_CXX_COMPILER}")
++    file(MAKE_DIRECTORY "${_out_dir}")
++    set(_host_toolchain "${_out_dir}/host-toolchain.cmake")
++    configure_file("${_vk_dir}/cmake/host-toolchain.cmake.in" "${_host_toolchain}" @ONLY)
++
++    set(_gen_prefix "${_out_dir}/host")
++    set(_gen_cmd    "${_gen_prefix}/vulkan-shaders-gen${CMAKE_HOST_EXECUTABLE_SUFFIX}")
++    set(_gen_cmake_args
++        -DCMAKE_TOOLCHAIN_FILE=${_host_toolchain}
++        -DCMAKE_INSTALL_PREFIX=${_gen_prefix}
++        -DCMAKE_INSTALL_BINDIR=.
++        -DCMAKE_BUILD_TYPE=Release
++    )
++    if (CMAKE_MAKE_PROGRAM)
++        list(APPEND _gen_cmake_args -DCMAKE_MAKE_PROGRAM=${CMAKE_MAKE_PROGRAM})
++    endif()
++    ExternalProject_Add(
++        rnllama-vulkan-shaders-gen
++        SOURCE_DIR ${_shader_dir}
++        BINARY_DIR ${_out_dir}/host-build
++        CMAKE_ARGS ${_gen_cmake_args}
++        BUILD_COMMAND ${CMAKE_COMMAND} --build . --config Release
++        BUILD_ALWAYS TRUE
++        BUILD_BYPRODUCTS ${_gen_cmd}
++        INSTALL_COMMAND ${CMAKE_COMMAND} -E env --unset=DESTDIR
++                        ${CMAKE_COMMAND} --install . --config Release
++    )
++
++    set(_header           "${_out_dir}/ggml-vulkan-shaders.hpp")
++    set(_variants         "${_out_dir}/ggml-vulkan-shader-variants.cpp")
++    set(_embedded_sources "${_out_dir}/ggml-vulkan-shader-sources.cpp")
++
++    file(GLOB _gen_sources CONFIGURE_DEPENDS "${_shader_dir}/*.cpp" "${_shader_dir}/*.h")
++    file(GLOB _shaders     CONFIGURE_DEPENDS "${_shader_dir}/*.comp")
++    file(GLOB _includes    CONFIGURE_DEPENDS "${_shader_dir}/*.glsl")
++
++    add_custom_command(
++        OUTPUT  ${_header} ${_variants}
++        COMMAND ${_gen_cmd} ${_header} ${_variants}
++        DEPENDS ${_gen_sources} rnllama-vulkan-shaders-gen
++        COMMENT "Generate Vulkan shader variant definitions"
++        VERBATIM
++    )
++
++    add_custom_command(
++        OUTPUT  ${_embedded_sources}
++        COMMAND ${CMAKE_COMMAND} -DINPUT_DIR=${_shader_dir} -DOUTPUT=${_embedded_sources}
++                -P ${_vk_dir}/cmake/embed-shader-sources.cmake
++        DEPENDS ${_shaders} ${_includes} ${_vk_dir}/cmake/embed-shader-sources.cmake
++        COMMENT "Embed Vulkan shader sources"
++        VERBATIM
++    )
++
++    # ggml-vulkan calls Vulkan 1.1 entry points directly, which libvulkan.so
++    # exports from API 28; the library's minSdk is lower, so link the API 28
++    # stub explicitly. On older devices the variant fails to load and the Java
++    # loader falls back to a CPU variant (it also only tries it on API 28+).
++    if (ANDROID_PLATFORM_LEVEL AND ANDROID_PLATFORM_LEVEL LESS 28)
++        set(_libvulkan "${CMAKE_SYSROOT}/usr/lib/${CMAKE_LIBRARY_ARCHITECTURE}/28/libvulkan.so")
++    else()
++        set(_libvulkan vulkan)
++    endif()
++
++    set(RNLLAMA_VULKAN_SOURCES
++        ${RNLLAMA_GGML_VULKAN_SOURCES}
++        ${_header}
++        ${_variants}
++        ${_embedded_sources}
++        PARENT_SCOPE
++    )
++    # Vendored headers first so they shadow the sysroot's older vulkan_core.h.
++    set(RNLLAMA_VULKAN_INCLUDE_DIRS
++        ${_out_dir}
++        ${RNLLAMA_VULKAN_HEADERS_DIR}/include
++        ${_vk_dir}
++        PARENT_SCOPE
++    )
++    set(RNLLAMA_VULKAN_DEFINITIONS GGML_USE_VULKAN PARENT_SCOPE)
++    set(RNLLAMA_VULKAN_LIBRARIES
++        ggml-vulkan::shaderc
++        ${_libvulkan}
++        PARENT_SCOPE
++    )
++endfunction()
 diff --git a/node_modules/llama.rn/android/src/main/java/com/rnllama/RNLlama.java b/node_modules/llama.rn/android/src/main/java/com/rnllama/RNLlama.java
-index da47b6c..974f9bf 100644
+index 060305f..801887a 100644
 --- a/node_modules/llama.rn/android/src/main/java/com/rnllama/RNLlama.java
 +++ b/node_modules/llama.rn/android/src/main/java/com/rnllama/RNLlama.java
 @@ -33,8 +33,8 @@ public class RNLlama {
@@ -13,6 +216,143 @@ index da47b6c..974f9bf 100644
    private static final Pattern SNAPDRAGON_8_SERIES_NAME_PATTERN =
      Pattern.compile("SNAPDRAGON\\s*8");
    private static final Pattern HEXAGON_CODENAME_PATTERN =
+@@ -206,6 +206,13 @@ public class RNLlama {
+           }
+         }
+ 
++        if (!jniLoaded && hasDotProd && hasVulkan12(context)) {
++          if (tryLoadLibrary("rnllama_jni_v8_2_dotprod_vulkan")) {
++            jniLoaded = true;
++            loadedLib = "rnllama_jni_v8_2_dotprod_vulkan";
++          }
++        }
++
+         if (!jniLoaded && hasDotProd && hasI8mm) {
+           if (tryLoadLibrary("rnllama_jni_v8_2_dotprod_i8mm")) {
+             jniLoaded = true;
+@@ -302,6 +309,23 @@ public class RNLlama {
+     return features.toString();
+   }
+ 
++  // ggml-vulkan needs Vulkan 1.2; the native side also rejects devices whose
++  // driver reports less, this just avoids loading the variant for nothing.
++  // The variant links Vulkan 1.1 symbols that libvulkan.so exports from API 28.
++  private static boolean hasVulkan12(android.content.Context context) {
++    if (Build.VERSION.SDK_INT < 28) {
++      return false;
++    }
++    try {
++      return context.getPackageManager().hasSystemFeature(
++        android.content.pm.PackageManager.FEATURE_VULKAN_HARDWARE_VERSION,
++        0x402000 // VK_API_VERSION_1_2
++      );
++    } catch (Exception e) {
++      return false;
++    }
++  }
++
+   private static boolean tryLoadLibrary(String libraryName) {
+     try {
+       System.loadLibrary(libraryName);
+diff --git a/node_modules/llama.rn/android/src/main/rnllama/CMakeLists.txt b/node_modules/llama.rn/android/src/main/rnllama/CMakeLists.txt
+index 88b4032..6ebd613 100644
+--- a/node_modules/llama.rn/android/src/main/rnllama/CMakeLists.txt
++++ b/node_modules/llama.rn/android/src/main/rnllama/CMakeLists.txt
+@@ -6,6 +6,7 @@ include(${CMAKE_CURRENT_SOURCE_DIR}/../cmake/rnllama-build-options.cmake)
+ 
+ option(HEXAGON_SDK_ROOT "Hexagon SDK root directory" OFF)
+ option(HEXAGON_TOOLS_ROOT "Hexagon SDK toolchain directory" OFF)
++option(RNLLAMA_VULKAN "Enable Android Vulkan backend (ggml-vulkan)" OFF)
+ 
+ find_package(Python3 REQUIRED)
+ set(CMAKE_CXX_STANDARD 17)
+@@ -39,6 +40,7 @@ set(RNLLAMA_VARIANT_MACROS
+     GGML_CPU_GENERIC
+     GGML_USE_HEXAGON
+     GGML_USE_OPENCL
++    GGML_USE_VULKAN
+     GGML_OPENCL_USE_ADRENO_KERNELS
+     GGML_OPENCL_EMBED_KERNELS
+     GGML_OPENCL_SOA_Q
+@@ -107,6 +109,19 @@ if (NOT RNLLAMA_THINLTO_CACHE_DIR)
+ endif()
+ message(STATUS "rnllama: ThinLTO cache at ${RNLLAMA_THINLTO_CACHE_DIR}")
+ 
++if (ANDROID_ABI AND ANDROID_ABI STREQUAL "arm64-v8a" AND RNLLAMA_VULKAN)
++    include(${CMAKE_CURRENT_SOURCE_DIR}/../cmake/rnllama-vulkan.cmake)
++    rnllama_vulkan_setup()
++    add_library(rnllama_vulkan_objects OBJECT EXCLUDE_FROM_ALL ${RNLLAMA_VULKAN_SOURCES})
++    target_compile_definitions(rnllama_vulkan_objects PRIVATE ${RNLLAMA_VULKAN_DEFINITIONS})
++    target_compile_options(rnllama_vulkan_objects PRIVATE ${RNLLAMA_COMPILE_OPTIONS})
++    target_include_directories(rnllama_vulkan_objects BEFORE PRIVATE ${RNLLAMA_VULKAN_INCLUDE_DIRS})
++    target_include_directories(rnllama_vulkan_objects PRIVATE ${RNLLAMA_INCLUDE_DIRS})
++    target_link_libraries(rnllama_vulkan_objects PRIVATE ggml-vulkan::shaderc)
++    add_dependencies(rnllama_vulkan_objects ggml-vulkan-shaderc-build)
++    set_target_properties(rnllama_vulkan_objects PROPERTIES POSITION_INDEPENDENT_CODE ON)
++endif ()
++
+ function(build_rnllama_library target_name arch cpu_flags)
+     rnllama_variant_enabled(${target_name} VARIANT_ENABLED)
+     if (NOT VARIANT_ENABLED)
+@@ -124,6 +139,11 @@ function(build_rnllama_library target_name arch cpu_flags)
+         set(ENABLE_HEXAGON ON)
+     endif ()
+ 
++    set(ENABLE_VULKAN OFF)
++    if (RNLLAMA_VULKAN AND (${target_name} MATCHES ".*_vulkan$" OR ${target_name} STREQUAL "rnllama_v8_2_dotprod_i8mm_hexagon_opencl"))
++        set(ENABLE_VULKAN ON)
++    endif ()
++
+     if (NOT ${arch} STREQUAL "generic")
+         set(SOURCE_FILES_ARCH
+             ${RNLLAMA_GGML_CPU_ARCH_DIR}/${arch}/quants.c
+@@ -288,6 +308,14 @@ function(build_rnllama_library target_name arch cpu_flags)
+         )
+     endif ()
+ 
++    # Android Vulkan backend; objects are compiled once in rnllama_vulkan_objects
++    if (ENABLE_VULKAN)
++        target_compile_definitions(${variant_objects} PRIVATE ${RNLLAMA_VULKAN_DEFINITIONS})
++        target_include_directories(${variant_objects} BEFORE PRIVATE ${RNLLAMA_VULKAN_INCLUDE_DIRS})
++        target_sources(${target_name} PRIVATE $<TARGET_OBJECTS:rnllama_vulkan_objects>)
++        target_link_libraries(${target_name} PRIVATE ${RNLLAMA_VULKAN_LIBRARIES})
++    endif ()
++
+     target_link_options(${target_name} PRIVATE -Wl,--gc-sections)
+     # ggml/llama symbols keep upstream names. Bind this library's own references
+     # at link time so a second ggml copy in the process (e.g. whisper.rn) can
+@@ -318,6 +346,9 @@ if (ANDROID_ABI AND ANDROID_ABI STREQUAL "arm64-v8a")
+     build_rnllama_library("rnllama_v8_2_i8mm" "arm" "-march=armv8.2-a+i8mm")
+     build_rnllama_library("rnllama_v8_2_dotprod_i8mm" "arm" "-march=armv8.2-a+dotprod+i8mm")
+     build_rnllama_library("rnllama_v8_2_dotprod_i8mm_hexagon_opencl" "arm" "-march=armv8.2-a+dotprod+i8mm")
++    if (RNLLAMA_VULKAN)
++        build_rnllama_library("rnllama_v8_2_dotprod_vulkan" "arm" "-march=armv8.2-a+dotprod")
++    endif ()
+ 
+ elseif (ANDROID_ABI AND ANDROID_ABI STREQUAL "x86_64")
+     # x86_64 target
+diff --git a/node_modules/llama.rn/cmake/rnllama-sources.cmake b/node_modules/llama.rn/cmake/rnllama-sources.cmake
+index 51fb160..897cf71 100644
+--- a/node_modules/llama.rn/cmake/rnllama-sources.cmake
++++ b/node_modules/llama.rn/cmake/rnllama-sources.cmake
+@@ -91,6 +91,17 @@ set(RNLLAMA_GGML_HEXAGON_DIR "${_ggml}/ggml-hexagon")
+ # scripts/build-hexagon-htp.sh). Globbed so a file upstream adds is not left
+ # out of the link.
+ file(GLOB RNLLAMA_GGML_HEXAGON_SOURCES CONFIGURE_DEPENDS ${_ggml}/ggml-hexagon/*.cpp)
++# Android Vulkan backend (android/src/main/cmake/rnllama-vulkan.cmake)
++set(RNLLAMA_GGML_VULKAN_DIR    "${_ggml}/ggml-vulkan")
++set(RNLLAMA_VULKAN_HEADERS_DIR "${RNLLAMA_ROOT_DIR}/vendor/Vulkan-Headers")
++set(RNLLAMA_GGML_VULKAN_SOURCES
++    ${RNLLAMA_GGML_VULKAN_DIR}/ggml-vulkan.cpp
++    ${RNLLAMA_GGML_VULKAN_DIR}/ggml-vulkan-buffers.cpp
++    ${RNLLAMA_GGML_VULKAN_DIR}/ggml-vulkan-codegen.cpp
++    ${RNLLAMA_GGML_VULKAN_DIR}/ggml-vulkan-comm.cpp
++    ${RNLLAMA_GGML_VULKAN_DIR}/ggml-vulkan-debug.cpp
++    ${RNLLAMA_GGML_VULKAN_DIR}/ggml-vulkan-shaderc.cpp
++)
+ 
+ # --- llama, common, mtmd ------------------------------------------------------
+ # vendor/llama.cpp also carries what upstream's CMake project needs for
 diff --git a/node_modules/llama.rn/cpp/jsi/JSICompletion.h b/node_modules/llama.rn/cpp/jsi/JSICompletion.h
 index 635965a..ef07cc8 100644
 --- a/node_modules/llama.rn/cpp/jsi/JSICompletion.h
@@ -129,23 +469,105 @@ index a11a0d5..86e119c 100644
      extern ContextManager<rnllama::llama_rn_context> g_llamaContexts;
  }
 diff --git a/node_modules/llama.rn/cpp/jsi/JSIParams.cpp b/node_modules/llama.rn/cpp/jsi/JSIParams.cpp
-index 7a71100..f7d201f 100644
+index 231584f..9259355 100644
 --- a/node_modules/llama.rn/cpp/jsi/JSIParams.cpp
 +++ b/node_modules/llama.rn/cpp/jsi/JSIParams.cpp
-@@ -368,6 +368,12 @@ static common_grammar makeGrammar(common_grammar_type type, std::string grammar)
-         } else {
-             cparams.load_mode = LLAMA_LOAD_MODE_NONE;
+@@ -419,8 +419,77 @@ static common_grammar makeGrammar(common_grammar_type type, std::string grammar)
+             cparams.pooling_type = static_cast<enum llama_pooling_type>(pooling_type);
          }
-+        if (hasProperty(params, "lazy_mode")) {
-+            std::string lazyMode = getPropertyAsString(params, "lazy_mode");
-+            cparams.lazy_mode = lazyMode == "on"  ? LLAMA_LAZY_MODE_ON :
-+                                lazyMode == "off" ? LLAMA_LAZY_MODE_OFF :
-+                                                    LLAMA_LAZY_MODE_AUTO;
-+        }
-         cparams.no_extra_bufts = getPropertyAsBool(params, "no_extra_bufts", cparams.no_extra_bufts);
  
-         if (hasProperty(params, "flash_attn")) {
-@@ -531,6 +537,16 @@ static common_grammar makeGrammar(common_grammar_type type, std::string grammar)
++        if (hasProperty(params, "n_threads_batch")) {
++            int nThreadsBatch = getPropertyAsInt(params, "n_threads_batch", -1);
++            if (nThreadsBatch > 0) {
++#if defined(__ANDROID__)
++                set_best_cores(cparams.cpuparams_batch, nThreadsBatch);
++#else
++                cparams.cpuparams_batch.n_threads = nThreadsBatch;
++#endif
++                if (!cpuMask.empty()) {
++                    bool cpumask[GGML_MAX_N_THREADS] = {false};
++                    if (parse_cpu_mask(cpuMask, cpumask)) {
++                        std::copy(std::begin(cpumask), std::end(cpumask), std::begin(cparams.cpuparams_batch.cpumask));
++                        cparams.cpuparams_batch.mask_valid = true;
++                    }
++                }
++                cparams.cpuparams_batch.strict_cpu = cparams.cpuparams.strict_cpu;
++            }
++        }
++
++        if (hasProperty(params, "rope_scaling_type")) {
++            std::string rst = getPropertyAsString(params, "rope_scaling_type");
++            if (rst == "none") {
++                cparams.rope_scaling_type = LLAMA_ROPE_SCALING_TYPE_NONE;
++            } else if (rst == "linear") {
++                cparams.rope_scaling_type = LLAMA_ROPE_SCALING_TYPE_LINEAR;
++            } else if (rst == "yarn") {
++                cparams.rope_scaling_type = LLAMA_ROPE_SCALING_TYPE_YARN;
++            } else {
++                cparams.rope_scaling_type = LLAMA_ROPE_SCALING_TYPE_UNSPECIFIED;
++            }
++        }
+         cparams.rope_freq_base = getPropertyAsFloat(params, "rope_freq_base", cparams.rope_freq_base);
+         cparams.rope_freq_scale = getPropertyAsFloat(params, "rope_freq_scale", cparams.rope_freq_scale);
++        cparams.yarn_ext_factor = getPropertyAsFloat(params, "yarn_ext_factor", cparams.yarn_ext_factor);
++        cparams.yarn_attn_factor = getPropertyAsFloat(params, "yarn_attn_factor", cparams.yarn_attn_factor);
++        cparams.yarn_beta_fast = getPropertyAsFloat(params, "yarn_beta_fast", cparams.yarn_beta_fast);
++        cparams.yarn_beta_slow = getPropertyAsFloat(params, "yarn_beta_slow", cparams.yarn_beta_slow);
++        cparams.yarn_orig_ctx = getPropertyAsInt(params, "yarn_orig_ctx", cparams.yarn_orig_ctx);
++
++        cparams.no_kv_offload = getPropertyAsBool(params, "no_kv_offload", cparams.no_kv_offload);
++        cparams.no_op_offload = getPropertyAsBool(params, "no_op_offload", cparams.no_op_offload);
++        cparams.no_host = getPropertyAsBool(params, "no_host", cparams.no_host);
++        cparams.check_tensors = getPropertyAsBool(params, "check_tensors", cparams.check_tensors);
++        if (!cparams.vocab_only && hasProperty(params, "warmup")) {
++            cparams.warmup = getPropertyAsBool(params, "warmup", cparams.warmup);
++        }
++        cparams.grp_attn_n = getPropertyAsInt(params, "grp_attn_n", cparams.grp_attn_n);
++        cparams.grp_attn_w = getPropertyAsInt(params, "grp_attn_w", cparams.grp_attn_w);
++
++        if (hasProperty(params, "attention_type")) {
++            std::string at = getPropertyAsString(params, "attention_type");
++            if (at == "causal") {
++                cparams.attention_type = LLAMA_ATTENTION_TYPE_CAUSAL;
++            } else if (at == "non_causal") {
++                cparams.attention_type = LLAMA_ATTENTION_TYPE_NON_CAUSAL;
++            } else {
++                cparams.attention_type = LLAMA_ATTENTION_TYPE_UNSPECIFIED;
++            }
++        }
++        if (hasProperty(params, "split_mode")) {
++            std::string sm = getPropertyAsString(params, "split_mode");
++            if (sm == "none") {
++                cparams.split_mode = LLAMA_SPLIT_MODE_NONE;
++            } else if (sm == "row") {
++                cparams.split_mode = LLAMA_SPLIT_MODE_ROW;
++            } else {
++                cparams.split_mode = LLAMA_SPLIT_MODE_LAYER;
++            }
++        }
++        cparams.main_gpu = getPropertyAsInt(params, "main_gpu", cparams.main_gpu);
++        cparams.n_cache_reuse = getPropertyAsInt(params, "n_cache_reuse", cparams.n_cache_reuse);
+ 
+         int n_cpu_moe = getPropertyAsInt(params, "n_cpu_moe", 0);
+         if (n_cpu_moe > 0) {
+@@ -509,6 +578,16 @@ static common_grammar makeGrammar(common_grammar_type type, std::string grammar)
+         }
+ 
+         sparams.top_n_sigma = getPropertyAsDouble(params, "top_n_sigma", sparams.top_n_sigma);
++        sparams.min_keep = getPropertyAsInt(params, "min_keep", sparams.min_keep);
++        sparams.adaptive_target = getPropertyAsFloat(params, "adaptive_target", -1.0f);
++        sparams.adaptive_decay = getPropertyAsFloat(params, "adaptive_decay", 0.90f);
++        sparams.backend_sampling = getPropertyAsBool(params, "backend_sampling", false);
++        if (hasProperty(params, "n_prev")) {
++            int nPrev = getPropertyAsInt(params, "n_prev", 0);
++            if (nPrev > 0) {
++                sparams.n_prev = nPrev;
++            }
++        }
+ 
+         // Grammar
+         sparams.grammar = {};
+@@ -558,6 +637,16 @@ static common_grammar makeGrammar(common_grammar_type type, std::string grammar)
                  if (!reasoningBudgetEnd.empty()) {
                      sparams.reasoning_budget_end.push_back(std::move(reasoningBudgetEnd));
                  }
@@ -299,7 +721,7 @@ index eb52272..9ff97ad 100644
      void invokeAsyncTracked(
          std::shared_ptr<react::CallInvoker> callInvoker,
 diff --git a/node_modules/llama.rn/cpp/jsi/RNLlamaJSI.cpp b/node_modules/llama.rn/cpp/jsi/RNLlamaJSI.cpp
-index 4699569..f94a63b 100644
+index 4e9a7ae..11abf8a 100644
 --- a/node_modules/llama.rn/cpp/jsi/RNLlamaJSI.cpp
 +++ b/node_modules/llama.rn/cpp/jsi/RNLlamaJSI.cpp
 @@ -13,11 +13,13 @@
@@ -335,7 +757,7 @@ index 4699569..f94a63b 100644
          explicit ContextClaim(rnllama::llama_rn_context* ctx) : ctx_(ctx) {
              bool expected = false;
              if (!ctx_->is_claimed.compare_exchange_strong(expected, true)) {
-@@ -534,20 +541,40 @@ namespace rnllama_jsi {
+@@ -541,20 +548,40 @@ namespace rnllama_jsi {
          }
      }
  
@@ -385,7 +807,7 @@ index 4699569..f94a63b 100644
      }
  
      void installJSIBindings(
-@@ -740,7 +767,8 @@ namespace rnllama_jsi {
+@@ -747,7 +774,8 @@ namespace rnllama_jsi {
                               }
                           }
  
@@ -395,7 +817,7 @@ index 4699569..f94a63b 100644
  
                           std::string androidLibName = "";
                           #if defined(__ANDROID__)
-@@ -751,7 +779,7 @@ namespace rnllama_jsi {
+@@ -758,7 +786,7 @@ namespace rnllama_jsi {
                               {"reasonNoGPU", reasonNoGPU},
                               {"systemInfo", common_params_get_system_info(ctx->params)},
                               // Model metadata and chat template capabilities
@@ -404,7 +826,7 @@ index 4699569..f94a63b 100644
                               {"devices", usedDevices},
                               {"androidLib", androidLibName},
                           });
-@@ -819,7 +847,7 @@ namespace rnllama_jsi {
+@@ -826,7 +854,7 @@ namespace rnllama_jsi {
                  return createPromiseTask(runtime, callInvoker, [contextId, path]() -> PromiseResultGenerator {
                      auto ctx = getContextOrThrow(contextId);
                      ContextClaim claim(ctx);
@@ -413,7 +835,7 @@ index 4699569..f94a63b 100644
                      return [result](jsi::Runtime& rt) {
                          return fromJson(rt, result);
                      };
-@@ -839,7 +867,7 @@ namespace rnllama_jsi {
+@@ -846,7 +874,7 @@ namespace rnllama_jsi {
                  return createPromiseTask(runtime, callInvoker, [contextId, path, size]() -> PromiseResultGenerator {
                      auto ctx = getContextOrThrow(contextId);
                      ContextClaim claim(ctx);
@@ -422,7 +844,7 @@ index 4699569..f94a63b 100644
                      return [tokens_saved](jsi::Runtime& rt) {
                          return jsi::Value(tokens_saved);
                      };
-@@ -1134,7 +1162,7 @@ namespace rnllama_jsi {
+@@ -1192,7 +1220,7 @@ namespace rnllama_jsi {
                  ContextClaim claim(ctx);
                  ctx->completion->rewind();
  
@@ -431,7 +853,7 @@ index 4699569..f94a63b 100644
  
                  std::vector<std::string> mediaPaths;
                  // media_paths: string | string[]
-@@ -1159,7 +1187,7 @@ namespace rnllama_jsi {
+@@ -1217,7 +1245,7 @@ namespace rnllama_jsi {
  
                  jsi::Value promise = createPromiseTask(runtime, callInvoker, [runtimePtr = std::shared_ptr<jsi::Runtime>(&runtime, [](jsi::Runtime*){}), contextId, onToken, emitPartial, mediaPaths, chat_format, reasoning_format, generation_prompt, chat_parser, prefill_text, callInvoker]() -> PromiseResultGenerator {
                      auto ctx = getContextOrThrow(contextId);
@@ -440,7 +862,7 @@ index 4699569..f94a63b 100644
  
                      if (ctx->completion == nullptr) {
                          throw std::runtime_error("Completion not initialized");
-@@ -1235,7 +1263,7 @@ namespace rnllama_jsi {
+@@ -1293,7 +1321,7 @@ namespace rnllama_jsi {
  
                                      auto runtime = runtimePtr;
                                      if (runtime) {
@@ -449,7 +871,7 @@ index 4699569..f94a63b 100644
                                          if (has_partial_output) {
                                              addChatOutputFields(tokenResult, partial_output);
                                          }
-@@ -1263,7 +1291,7 @@ namespace rnllama_jsi {
+@@ -1321,7 +1349,7 @@ namespace rnllama_jsi {
                      ctx->completion->endCompletion();
  
                      // Snapshot the result here, before another task can touch the context
@@ -458,7 +880,7 @@ index 4699569..f94a63b 100644
  
                      return [contextId, result](jsi::Runtime& rt) -> jsi::Value {
                          if (!g_llamaContexts.get(contextId)) {
-@@ -1381,7 +1409,7 @@ namespace rnllama_jsi {
+@@ -1439,7 +1467,7 @@ namespace rnllama_jsi {
                      throw jsi::JSError(runtime, "This model only answers decisions, see decide()");
                  }
                  auto originalParams = ctxPtr->params;
@@ -467,8 +889,8 @@ index 4699569..f94a63b 100644
                  common_params cparams = ctxPtr->params;
                  ctxPtr->params = originalParams;
  
-@@ -1420,7 +1448,14 @@ namespace rnllama_jsi {
-                     auto tokenizeResult = ctx->tokenize(cparams.prompt, mediaPaths);
+@@ -1479,7 +1507,14 @@ namespace rnllama_jsi {
+                     auto tokenizeResult = ctx->tokenize(cparams.prompt, mediaPaths, /* add_special= */ true);
                      std::vector<llama_token> tokens = tokenizeResult.tokens;
  
 -                    auto tokenCallback = [contextId, callInvoker, ctx, runtimePtr](const rnllama::completion_token_output& token) {
@@ -483,7 +905,7 @@ index 4699569..f94a63b 100644
                          int requestId = token.request_id;
                          rnllama::completion_chat_output parsed_output;
                          bool has_parsed_output = false;
-@@ -1438,7 +1473,7 @@ namespace rnllama_jsi {
+@@ -1497,7 +1532,7 @@ namespace rnllama_jsi {
  
                          auto callbacks = RequestManager::getInstance().getRequest(contextId, requestId);
                          if (callbacks.onToken) {
@@ -492,7 +914,7 @@ index 4699569..f94a63b 100644
                              if (has_parsed_output) {
                                  addChatOutputFields(tokenResult, parsed_output);
                              }
-@@ -1514,7 +1549,7 @@ namespace rnllama_jsi {
+@@ -1573,7 +1608,7 @@ namespace rnllama_jsi {
                      if (result == rnllama::llama_rn_cancel_result::QUEUED) {
                          auto callbacks = RequestManager::getInstance().takeRequest(contextId, requestId);
                          if (callbacks.onComplete) {
@@ -501,7 +923,7 @@ index 4699569..f94a63b 100644
                              callbacks.onComplete->call(runtime, fromJson(runtime, response));
                          }
                      }
-@@ -1774,12 +1809,9 @@ namespace rnllama_jsi {
+@@ -1833,12 +1868,9 @@ namespace rnllama_jsi {
                  int contextId = (int)arguments[0].asNumber();
                  int subscriberId = (int)arguments[1].asNumber();
  
@@ -517,7 +939,7 @@ index 4699569..f94a63b 100644
                  }
  
                  return jsi::Value::undefined();
-@@ -1794,33 +1826,17 @@ namespace rnllama_jsi {
+@@ -1853,33 +1885,17 @@ namespace rnllama_jsi {
                   int contextId = (int)arguments[0].asNumber();
                   return createPromiseTask(runtime, callInvoker, [contextId]() -> PromiseResultGenerator {
                       RequestManager::getInstance().clearContext(contextId);
@@ -556,7 +978,7 @@ index 4699569..f94a63b 100644
                       }
                       return [](jsi::Runtime& rt) { return jsi::Value::undefined(); };
                   }, contextId, false);  // trackTask=false - release should not count itself
-@@ -1835,33 +1851,18 @@ namespace rnllama_jsi {
+@@ -1894,33 +1910,18 @@ namespace rnllama_jsi {
                   return createPromiseTask(runtime, callInvoker, []() -> PromiseResultGenerator {
                       RequestManager::getInstance().clearAll();
  
@@ -596,7 +1018,7 @@ index 4699569..f94a63b 100644
                       return [](jsi::Runtime& rt) { return jsi::Value::undefined(); };
                   }, -1, false);  // contextId=-1 (not tracked), trackTask=false
              }
-@@ -2062,7 +2063,7 @@ namespace rnllama_jsi {
+@@ -2121,7 +2122,7 @@ namespace rnllama_jsi {
                      if (!ctx->isVocoderEnabled()) throw std::runtime_error("Vocoder is not enabled");
  
                      try {
@@ -605,7 +1027,7 @@ index 4699569..f94a63b 100644
                          json res = json::object({{"prompt", audio_result.prompt}});
                          if (!audio_result.grammar.empty()) {
                              res["grammar"] = audio_result.grammar;
-@@ -2095,7 +2096,7 @@ namespace rnllama_jsi {
+@@ -2154,7 +2155,7 @@ namespace rnllama_jsi {
                  return createPromiseTask(runtime, callInvoker, [contextId]() -> PromiseResultGenerator {
                      auto ctx = getContextOrThrow(contextId);
                      if (!ctx->isVocoderEnabled()) throw std::runtime_error("Vocoder is not enabled");
@@ -614,7 +1036,7 @@ index 4699569..f94a63b 100644
                      json res = json::object({
                          {"type", cap.type},
                          {"promptKind", cap.prompt_kind},
-@@ -2129,7 +2130,7 @@ namespace rnllama_jsi {
+@@ -2188,7 +2189,7 @@ namespace rnllama_jsi {
                      if (!ctx->isVocoderEnabled()) throw std::runtime_error("Vocoder is not enabled");
  
                      try {
@@ -623,7 +1045,7 @@ index 4699569..f94a63b 100644
                          return [audio_data](jsi::Runtime& rt) {
                              return makeFloat32Array(rt, audio_data);
                          };
-@@ -2158,14 +2159,14 @@ namespace rnllama_jsi {
+@@ -2217,14 +2218,14 @@ namespace rnllama_jsi {
                      auto ctx = getContextOrThrow(contextId);
                      if (!ctx->isVocoderEnabled()) throw std::runtime_error("Vocoder is not enabled");
  
@@ -640,7 +1062,7 @@ index 4699569..f94a63b 100644
                          has_emotion ? opts.emotion : 0.5f, has_emotion);
  
                      json res = json::object({{"id", speakerId}, {"family", family}});
-@@ -2216,7 +2217,7 @@ namespace rnllama_jsi {
+@@ -2275,7 +2276,7 @@ namespace rnllama_jsi {
                      const int speakerId = ctx->tts_wrapper->loadSpeaker(path, name);
                      json res = json::object({
                          {"id", speakerId},
@@ -649,7 +1071,7 @@ index 4699569..f94a63b 100644
                      });
                      return [res](jsi::Runtime& rt) {
                          return fromJson(rt, res);
-@@ -2283,7 +2284,7 @@ namespace rnllama_jsi {
+@@ -2342,7 +2343,7 @@ namespace rnllama_jsi {
                      if (!ctx->isVocoderEnabled()) throw std::runtime_error("Vocoder is not enabled");
  
                      try {
@@ -658,7 +1080,7 @@ index 4699569..f94a63b 100644
                          return [audio_data](jsi::Runtime& rt) {
                              return makeFloat32Array(rt, audio_data);
                          };
-@@ -2358,19 +2359,9 @@ namespace rnllama_jsi {
+@@ -2417,19 +2418,9 @@ namespace rnllama_jsi {
          llama_log_set(llama_log_callback_default, nullptr);
  
          RequestManager::getInstance().clearAll();
@@ -681,7 +1103,7 @@ index 4699569..f94a63b 100644
          }
  
          if (contexts.empty()) {
-@@ -2379,12 +2370,9 @@ namespace rnllama_jsi {
+@@ -2438,12 +2429,9 @@ namespace rnllama_jsi {
          }
          ThreadPool::getInstance().shutdown();
  
@@ -711,10 +1133,10 @@ index 7a065cb..5012051 100644
  #if defined(__ANDROID__)
      void setAndroidLoadedLibrary(const std::string& name);
 diff --git a/node_modules/llama.rn/cpp/rn-completion.cpp b/node_modules/llama.rn/cpp/rn-completion.cpp
-index ae9eed9..2a08560 100644
+index 63bf5d6..8d823ba 100644
 --- a/node_modules/llama.rn/cpp/rn-completion.cpp
 +++ b/node_modules/llama.rn/cpp/rn-completion.cpp
-@@ -631,7 +631,17 @@ void llama_rn_context_completion::loadPrompt(const std::vector<std::string> &med
+@@ -633,7 +633,17 @@ void llama_rn_context_completion::loadPrompt(const std::vector<std::string> &med
          );
      } else {
          // Multimodal path - process all media paths
@@ -733,7 +1155,7 @@ index ae9eed9..2a08560 100644
          num_prompt_tokens = embd.size();
          // Placeholder tokens are not vocab ids; no delimiter scan on media prompts.
          boundary_ckpts.clear();
-@@ -698,6 +708,8 @@ void llama_rn_context_completion::beginCompletion(int chat_format, common_reason
+@@ -700,6 +710,8 @@ void llama_rn_context_completion::beginCompletion(int chat_format, common_reason
      llama_perf_context_reset(parent_ctx->ctx);
      resetGenerationTimings();
      is_predicting = true;
@@ -742,7 +1164,7 @@ index ae9eed9..2a08560 100644
  
      current_chat_format = chat_format;
      current_reasoning_format = reasoning_format;
-@@ -708,12 +720,62 @@ void llama_rn_context_completion::beginCompletion(int chat_format, common_reason
+@@ -710,12 +722,62 @@ void llama_rn_context_completion::beginCompletion(int chat_format, common_reason
  void llama_rn_context_completion::endCompletion() {
      generated_text += utf8_gate.finish();
      incomplete = false;
@@ -808,7 +1230,7 @@ index ae9eed9..2a08560 100644
  }
  
  void llama_rn_context_completion::resetGenerationTimings() {
-@@ -1316,12 +1378,14 @@ completion_token_output llama_rn_context_completion::nextToken()
+@@ -1319,12 +1381,14 @@ completion_token_output llama_rn_context_completion::nextToken()
          } else {
              if (llama_decode(parent_ctx->ctx, llama_batch_get_one(&embd[n_past], n_eval)))
              {
@@ -829,7 +1251,7 @@ index ae9eed9..2a08560 100644
                  // Trim embd to what the memory actually contains so a later prefix
                  // match can't claim never-written cells.
                  embd.resize(n_past);
-@@ -1490,7 +1554,18 @@ size_t llama_rn_context_completion::findStoppingStrings(const std::string &text,
+@@ -1493,7 +1557,18 @@ size_t llama_rn_context_completion::findStoppingStrings(const std::string &text,
  
  completion_token_output llama_rn_context_completion::doCompletion()
  {
@@ -848,9 +1270,9 @@ index ae9eed9..2a08560 100644
 +    }
  
      const std::string token_text = token_with_probs.tok == -1 ? "" : common_token_to_piece(parent_ctx->ctx, token_with_probs.tok);
-     generated_text += utf8_gate.feed(token_text);
+     token_index.append(generated_text, utf8_gate, token_text, token_with_probs.tok);
 diff --git a/node_modules/llama.rn/cpp/rn-completion.h b/node_modules/llama.rn/cpp/rn-completion.h
-index 2234853..f3205fe 100644
+index ba87331..c194d10 100644
 --- a/node_modules/llama.rn/cpp/rn-completion.h
 +++ b/node_modules/llama.rn/cpp/rn-completion.h
 @@ -79,7 +79,7 @@ struct llama_rn_context_completion {
@@ -862,7 +1284,7 @@ index 2234853..f3205fe 100644
      bool has_next_token = false;
      std::string prefill_text;
      std::string generated_text;
-@@ -198,6 +198,7 @@ struct llama_rn_context_completion {
+@@ -202,6 +202,7 @@ struct llama_rn_context_completion {
      void beginCompletion();
      void beginCompletion(int chat_format, common_reasoning_format reasoning_format, const std::string &generation_prompt = "", const std::string &chat_parser = "");
      void endCompletion();
@@ -871,10 +1293,10 @@ index 2234853..f3205fe 100644
      void startGenerationTiming();
      void updateGenerationTiming();
 diff --git a/node_modules/llama.rn/cpp/rn-llama.cpp b/node_modules/llama.rn/cpp/rn-llama.cpp
-index acc77f1..1bb19a4 100644
+index 3b6b166..3d33d2f 100644
 --- a/node_modules/llama.rn/cpp/rn-llama.cpp
 +++ b/node_modules/llama.rn/cpp/rn-llama.cpp
-@@ -163,6 +163,28 @@ void install_ggml_abort_handler() {
+@@ -172,6 +172,28 @@ void install_ggml_abort_handler() {
      ggml_set_abort_callback(ggml_abort_log_callback);
  }
  
@@ -903,7 +1325,7 @@ index acc77f1..1bb19a4 100644
  static const std::vector<ggml_type> kv_cache_types = {
      GGML_TYPE_F32,
      GGML_TYPE_F16,
-@@ -554,6 +576,13 @@ bool llama_rn_context::attachThreadpoolsIfAvailable() {
+@@ -605,6 +627,13 @@ bool llama_rn_context::attachThreadpoolsIfAvailable() {
  }
  
  llama_rn_context::~llama_rn_context() {
@@ -917,7 +1339,7 @@ index acc77f1..1bb19a4 100644
      // Disable parallel mode first (cleans up slot_manager)
      disableParallelMode();
  
-@@ -605,6 +634,7 @@ bool llama_rn_context::loadModel(common_params &params_)
+@@ -656,6 +685,7 @@ bool llama_rn_context::loadModel(common_params &params_)
          }
          return false;
      }
@@ -925,7 +1347,7 @@ index acc77f1..1bb19a4 100644
      default_samplers = params.sampling.samplers;
      {
          const llama_vocab * vocab = llama_model_get_vocab(model);
-@@ -765,7 +795,13 @@ llama_context * llama_rn_context::createMTPDraftContext(const common_params &par
+@@ -816,7 +846,13 @@ llama_context * llama_rn_context::createMTPDraftContext(const common_params &par
          cparams.ctx_other = ctx;
      }
  
@@ -941,10 +1363,10 @@ index acc77f1..1bb19a4 100644
  
  
 diff --git a/node_modules/llama.rn/cpp/rn-llama.h b/node_modules/llama.rn/cpp/rn-llama.h
-index a3bea02..669b6f7 100644
+index 1862971..b283098 100644
 --- a/node_modules/llama.rn/cpp/rn-llama.h
 +++ b/node_modules/llama.rn/cpp/rn-llama.h
-@@ -247,6 +247,13 @@ struct llama_rn_context {
+@@ -292,6 +292,13 @@ struct llama_rn_context {
  
      // Cache management
      void clearCache(bool clear_data = false);
@@ -959,10 +1381,10 @@ index a3bea02..669b6f7 100644
  
  // Utility functions
 diff --git a/node_modules/llama.rn/cpp/rn-mtmd.hpp b/node_modules/llama.rn/cpp/rn-mtmd.hpp
-index 3dc7e18..7ea9e62 100644
+index 04d1cb4..6188170 100644
 --- a/node_modules/llama.rn/cpp/rn-mtmd.hpp
 +++ b/node_modules/llama.rn/cpp/rn-mtmd.hpp
-@@ -657,6 +657,10 @@ inline void llama_rn_context_mtmd::processMedia(
+@@ -744,6 +744,10 @@ inline void llama_rn_context_mtmd::processMedia(
              );
              if (res != 0) {
                  mtmd_input_chunks_free(chunks);
@@ -974,53 +1396,216 @@ index 3dc7e18..7ea9e62 100644
              }
              n_past = new_n_past;
 diff --git a/node_modules/llama.rn/lib/commonjs/index.js b/node_modules/llama.rn/lib/commonjs/index.js
-index f664f54..62aaed6 100644
+index db6e194..87f6774 100644
 --- a/node_modules/llama.rn/lib/commonjs/index.js
 +++ b/node_modules/llama.rn/lib/commonjs/index.js
-@@ -1083,6 +1083,10 @@ async function initLlama({
-     console.warn(`[RNLlama] initLlama: Invalid cache V type: ${nativeRest.cache_type_v}, falling back to f16`);
-     delete nativeRest.cache_type_v;
+@@ -121,6 +121,7 @@ class LlamaSpeaker {
+ }
+ exports.LlamaSpeaker = LlamaSpeaker;
+ class LlamaContext {
++  stopRequests = 0;
+   gpu = false;
+   reasonNoGPU = '';
+   /**
+@@ -564,6 +565,7 @@ class LlamaContext {
+   // markers — a LlamaSpeaker or a builtin voice name; the model's default
+   // when omitted.
+   params, callback) {
++    const stopRequestsAtStart = this.stopRequests;
+     const {
+       speaker,
+       ...rest
+@@ -612,11 +614,15 @@ class LlamaContext {
+     // token completion with neither embedding mode nor media inputs.
+     if (!nativeParams.prompt && !params.embedding && !nativeParams.media_paths) throw new Error('Prompt is required');
+     const {
+-      llamaCompletion
++      llamaCompletion,
++      llamaStopCompletion
+     } = getJsi();
+-    return llamaCompletion(this.id, nativeParams, callback);
++    const result = llamaCompletion(this.id, nativeParams, callback);
++    if (this.stopRequests !== stopRequestsAtStart) llamaStopCompletion(this.id);
++    return result;
    }
-+  if (nativeRest.lazy_mode !== undefined && !['on', 'auto', 'off'].includes(nativeRest.lazy_mode)) {
-+    console.warn(`[RNLlama] initLlama: Invalid lazy_mode: ${nativeRest.lazy_mode}, falling back to auto`);
-+    delete nativeRest.lazy_mode;
-+  }
-   let filteredDevs = [];
-   if (Array.isArray(devices)) {
-     filteredDevs = [...devices];
+   stopCompletion() {
++    this.stopRequests += 1;
+     const {
+       llamaStopCompletion
+     } = getJsi();
 diff --git a/node_modules/llama.rn/lib/module/index.js b/node_modules/llama.rn/lib/module/index.js
-index b54188f..8da2d6c 100644
+index 723c898..2792ebd 100644
 --- a/node_modules/llama.rn/lib/module/index.js
 +++ b/node_modules/llama.rn/lib/module/index.js
-@@ -1067,6 +1067,10 @@ export async function initLlama({
-     console.warn(`[RNLlama] initLlama: Invalid cache V type: ${nativeRest.cache_type_v}, falling back to f16`);
-     delete nativeRest.cache_type_v;
+@@ -106,6 +106,7 @@ export class LlamaSpeaker {
    }
-+  if (nativeRest.lazy_mode !== undefined && !['on', 'auto', 'off'].includes(nativeRest.lazy_mode)) {
-+    console.warn(`[RNLlama] initLlama: Invalid lazy_mode: ${nativeRest.lazy_mode}, falling back to auto`);
-+    delete nativeRest.lazy_mode;
-+  }
-   let filteredDevs = [];
-   if (Array.isArray(devices)) {
-     filteredDevs = [...devices];
+ }
+ export class LlamaContext {
++  stopRequests = 0;
+   gpu = false;
+   reasonNoGPU = '';
+   /**
+@@ -549,6 +550,7 @@ export class LlamaContext {
+   // markers — a LlamaSpeaker or a builtin voice name; the model's default
+   // when omitted.
+   params, callback) {
++    const stopRequestsAtStart = this.stopRequests;
+     const {
+       speaker,
+       ...rest
+@@ -597,11 +599,15 @@ export class LlamaContext {
+     // token completion with neither embedding mode nor media inputs.
+     if (!nativeParams.prompt && !params.embedding && !nativeParams.media_paths) throw new Error('Prompt is required');
+     const {
+-      llamaCompletion
++      llamaCompletion,
++      llamaStopCompletion
+     } = getJsi();
+-    return llamaCompletion(this.id, nativeParams, callback);
++    const result = llamaCompletion(this.id, nativeParams, callback);
++    if (this.stopRequests !== stopRequestsAtStart) llamaStopCompletion(this.id);
++    return result;
+   }
+   stopCompletion() {
++    this.stopRequests += 1;
+     const {
+       llamaStopCompletion
+     } = getJsi();
+diff --git a/node_modules/llama.rn/lib/typescript/index.d.ts b/node_modules/llama.rn/lib/typescript/index.d.ts
+index 92b5986..e73a9a9 100644
+--- a/node_modules/llama.rn/lib/typescript/index.d.ts
++++ b/node_modules/llama.rn/lib/typescript/index.d.ts
+@@ -49,8 +49,8 @@ export type TokenData = {
+ };
+ export type ContextParams = Omit<NativeContextParams, 'flash_attn_type' | 'cache_type_k' | 'cache_type_v' | 'pooling_type'> & {
+     flash_attn_type?: 'auto' | 'on' | 'off';
+-    cache_type_k?: 'f16' | 'f32' | 'q8_0' | 'q4_0' | 'q4_1' | 'iq4_nl' | 'q5_0' | 'q5_1';
+-    cache_type_v?: 'f16' | 'f32' | 'q8_0' | 'q4_0' | 'q4_1' | 'iq4_nl' | 'q5_0' | 'q5_1';
++    cache_type_k?: 'f16' | 'f32' | 'bf16' | 'q8_0' | 'q4_0' | 'q4_1' | 'iq4_nl' | 'q5_0' | 'q5_1';
++    cache_type_v?: 'f16' | 'f32' | 'bf16' | 'q8_0' | 'q4_0' | 'q4_1' | 'iq4_nl' | 'q5_0' | 'q5_1';
+     pooling_type?: 'none' | 'mean' | 'cls' | 'last' | 'rank';
+ };
+ export type EmbeddingParams = NativeEmbeddingParams;
 diff --git a/node_modules/llama.rn/lib/typescript/types.d.ts b/node_modules/llama.rn/lib/typescript/types.d.ts
-index 5d80990..2aa43eb 100644
+index 79188b7..51fdade 100644
 --- a/node_modules/llama.rn/lib/typescript/types.d.ts
 +++ b/node_modules/llama.rn/lib/typescript/types.d.ts
-@@ -111,6 +111,11 @@ export type NativeContextParams = {
-     cache_type_v?: string;
-     use_mlock?: boolean;
-     use_mmap?: boolean;
-+    /**
-+     * Read tensors llama.cpp marks lazy (e.g. Gemma 4 per-layer embeddings) from the file on demand.
-+     * 'auto' (llama.cpp default) does it only for tensors over 4 GiB. Default: 'auto'
-+     */
-+    lazy_mode?: 'on' | 'auto' | 'off';
-     vocab_only?: boolean;
+@@ -139,7 +139,81 @@ export type NativeContextParams = {
+         scaled?: number;
+     }>;
+     rope_freq_base?: number;
+-    rope_freq_scale?: number;
++    rope_freq_scale?: number
++
++  /**
++   * Number of threads to use for batch processing (-1 = inherit n_threads).
++   */
++  n_threads_batch?: number
++  /**
++   * RoPE scaling type ('unspecified' | 'none' | 'linear' | 'yarn').
++   */
++  rope_scaling_type?: 'unspecified' | 'none' | 'linear' | 'yarn'
++  /**
++   * YaRN extrapolation mix factor.
++   */
++  yarn_ext_factor?: number
++  /**
++   * YaRN magnitude scaling factor.
++   */
++  yarn_attn_factor?: number
++  /**
++   * YaRN low correction dim.
++   */
++  yarn_beta_fast?: number
++  /**
++   * YaRN high correction dim.
++   */
++  yarn_beta_slow?: number
++  /**
++   * YaRN original context length.
++   */
++  yarn_orig_ctx?: number
++  /**
++   * Disable KV cache offloading to GPU.
++   */
++  no_kv_offload?: boolean
++  /**
++   * Disable host tensor operation offloading to device.
++   */
++  no_op_offload?: boolean
++  /**
++   * Bypass host buffer allowing extra buffers to be used.
++   */
++  no_host?: boolean
++  /**
++   * Validate tensor data on model load.
++   */
++  check_tensors?: boolean
++  /**
++   * Perform a warmup run on model load.
++   */
++  warmup?: boolean
++  /**
++   * Group-attention factor (self-extend).
++   */
++  grp_attn_n?: number
++  /**
++   * Group-attention width (self-extend).
++   */
++  grp_attn_w?: number
++  /**
++   * Attention type for embeddings ('unspecified' | 'causal' | 'non_causal').
++   */
++  attention_type?: 'unspecified' | 'causal' | 'non_causal'
++  /**
++   * How to split the model across GPUs ('none' | 'layer' | 'row').
++   */
++  split_mode?: 'none' | 'layer' | 'row'
++  /**
++   * Main GPU index for scratch and small tensors.
++   */
++  main_gpu?: number
++  /**
++   * Min chunk size to reuse from the cache via KV shifting.
++   */
++  n_cache_reuse?: number
++;
      /**
-      * Disable extra buffer types for weight repacking.
+      * Enable speculative decoding support at context creation time.
+      * MTP on recurrent/hybrid models must be enabled here so llama.cpp can
+@@ -393,7 +467,29 @@ export type NativeCompletionParams = {
+     /**
+      * Top n sigma sampling as described in academic paper "Top-nσ: Not All Logits Are You Need" https://arxiv.org/pdf/2411.07641. Default: `-1.0` (Disabled)
+      */
+-    top_n_sigma?: number;
++    top_n_sigma?: number
++
++  /**
++   * Minimum number of tokens samplers must keep (0 = disabled).
++   */
++  min_keep?: number
++  /**
++   * Adaptive-p target probability (0.0 to 1.0; negative = disabled).
++   */
++  adaptive_target?: number
++  /**
++   * Adaptive-p EMA decay (0.0 to 0.99).
++   */
++  adaptive_decay?: number
++  /**
++   * Offload sampling to the compute backend when supported.
++   */
++  backend_sampling?: boolean
++  /**
++   * Number of previous tokens to remember for sampling (> 0).
++   */
++  n_prev?: number
++;
+     /**
+      * Ignore end of stream token and continue generating. Default: `false`
+      */
 diff --git a/node_modules/llama.rn/llama-rn.podspec b/node_modules/llama.rn/llama-rn.podspec
-index dbe5f29..e4acb67 100644
+index cf5d868..435438c 100644
 --- a/node_modules/llama.rn/llama-rn.podspec
 +++ b/node_modules/llama.rn/llama-rn.podspec
 @@ -7,12 +7,12 @@ base_compiler_flags = "-fno-objc-arc -fvisibility-inlines-hidden -DGGML_USE_CPU
@@ -1038,7 +1623,7 @@ index dbe5f29..e4acb67 100644
  
  if ENV["RNLLAMA_NATIVE_CPU"] == "1" then
    apple_cpu_flags = ENV["RNLLAMA_NATIVE_CPU_FLAGS"] || "-Xarch_arm64 -mcpu=apple-m2"
-@@ -44,7 +44,7 @@ Pod::Spec.new do |s|
+@@ -45,7 +45,7 @@ Pod::Spec.new do |s|
        "#{llama_cpp}/ggml/include/*.h",
        "#{llama_cpp}/ggml/src/*.{h,c,cpp}",
        "#{llama_cpp}/ggml/src/ggml-cpu/**/*.{h,c,cpp}",
@@ -1048,10 +1633,26 @@ index dbe5f29..e4acb67 100644
        "#{llama_cpp}/common/**/*.{h,cpp}",
        "#{llama_cpp}/tools/mtmd/**/*.{h,cpp}",
 diff --git a/node_modules/llama.rn/src/index.ts b/node_modules/llama.rn/src/index.ts
-index dcc2b44..afc18c3 100644
+index f4296a2..6a00429 100644
 --- a/node_modules/llama.rn/src/index.ts
 +++ b/node_modules/llama.rn/src/index.ts
-@@ -412,6 +412,10 @@ export class LlamaSpeaker {
+@@ -263,6 +263,7 @@ export type ContextParams = Omit<
+   cache_type_k?:
+     | 'f16'
+     | 'f32'
++    | 'bf16'
+     | 'q8_0'
+     | 'q4_0'
+     | 'q4_1'
+@@ -272,6 +273,7 @@ export type ContextParams = Omit<
+   cache_type_v?:
+     | 'f16'
+     | 'f32'
++    | 'bf16'
+     | 'q8_0'
+     | 'q4_0'
+     | 'q4_1'
+@@ -467,6 +469,10 @@ export class LlamaSpeaker {
  export class LlamaContext {
    id: number
  
@@ -1062,7 +1663,7 @@ index dcc2b44..afc18c3 100644
    gpu: boolean = false
  
    reasonNoGPU: string = ''
-@@ -894,6 +898,7 @@ export class LlamaContext {
+@@ -1001,6 +1007,7 @@ export class LlamaContext {
      params: CompletionParams & { speaker?: string | LlamaSpeaker },
      callback?: (data: TokenData) => void,
    ): Promise<NativeCompletionResult> {
@@ -1070,7 +1671,7 @@ index dcc2b44..afc18c3 100644
      const { speaker, ...rest } = params
      const nativeParams: NativeCompletionRequestParams & {
        speakerId?: number
-@@ -982,11 +987,16 @@ export class LlamaContext {
+@@ -1053,11 +1060,16 @@ export class LlamaContext {
      if (!nativeParams.prompt && !params.embedding && !nativeParams.media_paths)
        throw new Error('Prompt is required')
  
@@ -1089,45 +1690,125 @@ index dcc2b44..afc18c3 100644
      const { llamaStopCompletion } = getJsi()
      return llamaStopCompletion(this.id)
    }
-@@ -1626,6 +1636,16 @@ export async function initLlama(
-     delete nativeRest.cache_type_v
-   }
- 
-+  if (
-+    nativeRest.lazy_mode !== undefined &&
-+    !['on', 'auto', 'off'].includes(nativeRest.lazy_mode)
-+  ) {
-+    console.warn(
-+      `[RNLlama] initLlama: Invalid lazy_mode: ${nativeRest.lazy_mode}, falling back to auto`,
-+    )
-+    delete nativeRest.lazy_mode
-+  }
-+
-   let filteredDevs: Array<string> = []
-   if (Array.isArray(devices)) {
-     filteredDevs = [...devices]
 diff --git a/node_modules/llama.rn/src/types.ts b/node_modules/llama.rn/src/types.ts
-index 1a1fa92..f45152d 100644
+index 37c1cb2..53efc76 100644
 --- a/node_modules/llama.rn/src/types.ts
 +++ b/node_modules/llama.rn/src/types.ts
-@@ -132,6 +132,12 @@ export type NativeContextParams = {
+@@ -163,6 +163,80 @@ export type NativeContextParams = {
+   rope_freq_base?: number
+   rope_freq_scale?: number
  
-   use_mlock?: boolean
-   use_mmap?: boolean
-+
 +  /**
-+   * Read tensors llama.cpp marks lazy (e.g. Gemma 4 per-layer embeddings) from the file on demand.
-+   * 'auto' (llama.cpp default) does it only for tensors over 4 GiB. Default: 'auto'
++   * Number of threads to use for batch processing (-1 = inherit n_threads).
 +   */
-+  lazy_mode?: 'on' | 'auto' | 'off'
-   vocab_only?: boolean
- 
++  n_threads_batch?: number
++  /**
++   * RoPE scaling type ('unspecified' | 'none' | 'linear' | 'yarn').
++   */
++  rope_scaling_type?: 'unspecified' | 'none' | 'linear' | 'yarn'
++  /**
++   * YaRN extrapolation mix factor.
++   */
++  yarn_ext_factor?: number
++  /**
++   * YaRN magnitude scaling factor.
++   */
++  yarn_attn_factor?: number
++  /**
++   * YaRN low correction dim.
++   */
++  yarn_beta_fast?: number
++  /**
++   * YaRN high correction dim.
++   */
++  yarn_beta_slow?: number
++  /**
++   * YaRN original context length.
++   */
++  yarn_orig_ctx?: number
++  /**
++   * Disable KV cache offloading to GPU.
++   */
++  no_kv_offload?: boolean
++  /**
++   * Disable host tensor operation offloading to device.
++   */
++  no_op_offload?: boolean
++  /**
++   * Bypass host buffer allowing extra buffers to be used.
++   */
++  no_host?: boolean
++  /**
++   * Validate tensor data on model load.
++   */
++  check_tensors?: boolean
++  /**
++   * Perform a warmup run on model load.
++   */
++  warmup?: boolean
++  /**
++   * Group-attention factor (self-extend).
++   */
++  grp_attn_n?: number
++  /**
++   * Group-attention width (self-extend).
++   */
++  grp_attn_w?: number
++  /**
++   * Attention type for embeddings ('unspecified' | 'causal' | 'non_causal').
++   */
++  attention_type?: 'unspecified' | 'causal' | 'non_causal'
++  /**
++   * How to split the model across GPUs ('none' | 'layer' | 'row').
++   */
++  split_mode?: 'none' | 'layer' | 'row'
++  /**
++   * Main GPU index for scratch and small tensors.
++   */
++  main_gpu?: number
++  /**
++   * Min chunk size to reuse from the cache via KV shifting.
++   */
++  n_cache_reuse?: number
++
++
    /**
+    * Enable speculative decoding support at context creation time.
+    * MTP on recurrent/hybrid models must be enabled here so llama.cpp can
+@@ -428,6 +502,28 @@ export type NativeCompletionParams = {
+    */
+   top_n_sigma?: number
+ 
++  /**
++   * Minimum number of tokens samplers must keep (0 = disabled).
++   */
++  min_keep?: number
++  /**
++   * Adaptive-p target probability (0.0 to 1.0; negative = disabled).
++   */
++  adaptive_target?: number
++  /**
++   * Adaptive-p EMA decay (0.0 to 0.99).
++   */
++  adaptive_decay?: number
++  /**
++   * Offload sampling to the compute backend when supported.
++   */
++  backend_sampling?: boolean
++  /**
++   * Number of previous tokens to remember for sampling (> 0).
++   */
++  n_prev?: number
++
++
+   /**
+    * Ignore end of stream token and continue generating. Default: `false`
+    */
 diff --git a/node_modules/llama.rn/vendor/llama.cpp/ggml/src/ggml-metal/ggml-metal-device.m b/node_modules/llama.rn/vendor/llama.cpp/ggml/src/ggml-metal/ggml-metal-device.m
-index 0a07a76..64595da 100644
+index b2fc841..48fad56 100644
 --- a/node_modules/llama.rn/vendor/llama.cpp/ggml/src/ggml-metal/ggml-metal-device.m
 +++ b/node_modules/llama.rn/vendor/llama.cpp/ggml/src/ggml-metal/ggml-metal-device.m
-@@ -508,10 +508,10 @@ ggml_metal_library_t ggml_metal_library_init(ggml_metal_device_t dev) {
+@@ -514,10 +514,10 @@ ggml_metal_library_t ggml_metal_library_init(ggml_metal_device_t dev) {
      const int64_t t_start = ggml_time_us();
  
      NSError * error = nil;
@@ -1140,7 +1821,7 @@ index 0a07a76..64595da 100644
          NSURL * libURL = [NSURL fileURLWithPath:path_lib];
          GGML_LOG_INFO("%s: loading '%s'\n", __func__, [path_lib UTF8String]);
  
-@@ -552,7 +552,7 @@ ggml_metal_library_t ggml_metal_library_init(ggml_metal_device_t dev) {
+@@ -558,7 +558,7 @@ ggml_metal_library_t ggml_metal_library_init(ggml_metal_device_t dev) {
      }
  
      // no pre-compiled metallib: fall back to compiling each kernel source separately
@@ -1150,11 +1831,11 @@ index 0a07a76..64595da 100644
      NSString * path_resource = [[NSProcessInfo processInfo].environment objectForKey:@"GGML_METAL_PATH_RESOURCES"];
      if (path_resource) {
 diff --git a/node_modules/llama.rn/vendor/llama.cpp/ggml/src/ggml-opencl/ggml-opencl.cpp b/node_modules/llama.rn/vendor/llama.cpp/ggml/src/ggml-opencl/ggml-opencl.cpp
-index e0b4164..ab1469d 100644
+index 5bb0d89..07bf232 100644
 --- a/node_modules/llama.rn/vendor/llama.cpp/ggml/src/ggml-opencl/ggml-opencl.cpp
 +++ b/node_modules/llama.rn/vendor/llama.cpp/ggml/src/ggml-opencl/ggml-opencl.cpp
-@@ -1938,6 +1938,18 @@ static std::string ggml_opencl_make_compile_opts(const ggml_backend_opencl_conte
-     return compile_opts;
+@@ -588,6 +588,18 @@ static std::vector<ggml_backend_device> ggml_opencl_probe_devices(ggml_backend_r
+     return found_devices;
  }
  
 +static bool ggml_opencl_compiler_accepts(cl_context ctx, cl_device_id dev, const std::string & compile_opts) {
@@ -1169,100 +1850,10 @@ index e0b4164..ab1469d 100644
 +    return err == CL_SUCCESS;
 +}
 +
- static void load_cl_kernels(ggml_backend_opencl_context *backend_ctx) {
-     if (backend_ctx->kernels_loaded) {
-         return;
-@@ -5074,7 +5086,7 @@ static void load_cl_kernels(ggml_backend_opencl_context *backend_ctx) {
-     }
- 
-     // gemm_noshuffle_q3_k_q8_1_dp4a
--    {
-+    if (backend_ctx->has_integer_dot) {
- #ifdef GGML_OPENCL_EMBED_KERNELS
-         const std::string kernel_src {
-             #include "gemm_noshuffle_q3_k_q8_1_dp4a.cl.h"
-@@ -5092,7 +5104,7 @@ static void load_cl_kernels(ggml_backend_opencl_context *backend_ctx) {
-     }
- 
-     // gemm_noshuffle_q2_0_q8_1_dp4a
--    {
-+    if (backend_ctx->has_integer_dot) {
- #ifdef GGML_OPENCL_EMBED_KERNELS
-         const std::string kernel_src {
-             #include "gemm_noshuffle_q2_0_q8_1_dp4a.cl.h"
-@@ -5110,7 +5122,7 @@ static void load_cl_kernels(ggml_backend_opencl_context *backend_ctx) {
-     }
- 
-     // gemm_noshuffle_iq4_xs_q8_1_dp4a
--    {
-+    if (backend_ctx->has_integer_dot) {
- #ifdef GGML_OPENCL_EMBED_KERNELS
-         const std::string kernel_src {
-             #include "gemm_noshuffle_iq4_xs_q8_1_dp4a.cl.h"
-@@ -5232,7 +5244,7 @@ static void load_cl_kernels(ggml_backend_opencl_context *backend_ctx) {
-     }
- 
-     // gemm_noshuffle_iq1_s_q8_1_dp4a
--    {
-+    if (backend_ctx->has_integer_dot) {
- #ifdef GGML_OPENCL_EMBED_KERNELS
-         const std::string kernel_src {
-             #include "gemm_noshuffle_iq1_s_q8_1_dp4a.cl.h"
-@@ -5319,7 +5331,7 @@ static void load_cl_kernels(ggml_backend_opencl_context *backend_ctx) {
-     }
- 
-     // gemm_noshuffle_iq1_m_q8_1_dp4a
--    {
-+    if (backend_ctx->has_integer_dot) {
- #ifdef GGML_OPENCL_EMBED_KERNELS
-         const std::string kernel_src {
-             #include "gemm_noshuffle_iq1_m_q8_1_dp4a.cl.h"
-@@ -5387,7 +5399,7 @@ static void load_cl_kernels(ggml_backend_opencl_context *backend_ctx) {
-     }
- 
-     // gemm_noshuffle_iq3_s_q8_1_dp4a
--    {
-+    if (backend_ctx->has_integer_dot) {
- #ifdef GGML_OPENCL_EMBED_KERNELS
-         const std::string kernel_src {
-             #include "gemm_noshuffle_iq3_s_q8_1_dp4a.cl.h"
-@@ -5474,7 +5486,7 @@ static void load_cl_kernels(ggml_backend_opencl_context *backend_ctx) {
-     }
- 
-     // gemm_noshuffle_iq3_xxs_q8_1_dp4a
--    {
-+    if (backend_ctx->has_integer_dot) {
- #ifdef GGML_OPENCL_EMBED_KERNELS
-         const std::string kernel_src {
-             #include "gemm_noshuffle_iq3_xxs_q8_1_dp4a.cl.h"
-@@ -5561,7 +5573,7 @@ static void load_cl_kernels(ggml_backend_opencl_context *backend_ctx) {
-     }
- 
-     // gemm_noshuffle_iq2_s_q8_1_dp4a
--    {
-+    if (backend_ctx->has_integer_dot) {
- #ifdef GGML_OPENCL_EMBED_KERNELS
-         const std::string kernel_src {
-             #include "gemm_noshuffle_iq2_s_q8_1_dp4a.cl.h"
-@@ -5579,7 +5591,7 @@ static void load_cl_kernels(ggml_backend_opencl_context *backend_ctx) {
-     }
- 
-     // gemm_noshuffle_iq2_xs_q8_1_dp4a
--    {
-+    if (backend_ctx->has_integer_dot) {
- #ifdef GGML_OPENCL_EMBED_KERNELS
-         const std::string kernel_src {
-             #include "gemm_noshuffle_iq2_xs_q8_1_dp4a.cl.h"
-@@ -5597,7 +5609,7 @@ static void load_cl_kernels(ggml_backend_opencl_context *backend_ctx) {
-     }
- 
-     // gemm_noshuffle_iq2_xxs_q8_1_dp4a
--    {
-+    if (backend_ctx->has_integer_dot) {
- #ifdef GGML_OPENCL_EMBED_KERNELS
-         const std::string kernel_src {
-             #include "gemm_noshuffle_iq2_xxs_q8_1_dp4a.cl.h"
-@@ -8947,12 +8959,7 @@ static void ggml_opencl_print_backend_info(ggml_backend_opencl_device_context *
+ static void ggml_opencl_print_backend_info(ggml_backend_opencl_device_context * dev_ctx) {
+     GGML_ASSERT(dev_ctx);
+     GGML_ASSERT(dev_ctx->backend_ctx);
+@@ -644,12 +656,7 @@ static void ggml_opencl_print_backend_info(ggml_backend_opencl_device_context *
  #endif // GGML_OPENCL_USE_ADRENO_KERNELS
  
      if (backend_ctx->adreno_use_large_buffer) {
@@ -1276,7 +1867,7 @@ index e0b4164..ab1469d 100644
      }
  
      if (dev_ctx->opfilter) {
-@@ -9175,8 +9182,18 @@ static ggml_backend_opencl_context * ggml_cl_init(ggml_backend_dev_t dev) {
+@@ -936,8 +943,18 @@ static ggml_backend_opencl_context * ggml_cl_init(ggml_backend_dev_t dev) {
  #endif
  
      // determine whether to use large buffer for Adreno
@@ -1293,5 +1884,184 @@ index e0b4164..ab1469d 100644
 +        }
 +    }
  
-     backend_ctx->kernel_compile_opts = ggml_opencl_make_compile_opts(backend_ctx.get());
-     CL_CHECK(clGetDeviceInfo(device, CL_DEVICE_MAX_COMPUTE_UNITS,
+ #if GGML_OPENCL_TARGET_VERSION >= 210
+ #if defined(_WIN32) || defined(GGML_OPENCL_STATIC)
+diff --git a/node_modules/llama.rn/vendor/llama.cpp/ggml/src/ggml-opencl/ops/flash_attn_gmem.cpp b/node_modules/llama.rn/vendor/llama.cpp/ggml/src/ggml-opencl/ops/flash_attn_gmem.cpp
+index c2d9e72..1bd99ce 100644
+--- a/node_modules/llama.rn/vendor/llama.cpp/ggml/src/ggml-opencl/ops/flash_attn_gmem.cpp
++++ b/node_modules/llama.rn/vendor/llama.cpp/ggml/src/ggml-opencl/ops/flash_attn_gmem.cpp
+@@ -122,18 +122,21 @@ static cl_kernel ggml_cl_fa_gmem_get_kernel(ggml_backend_opencl_context * backen
+     if (it != backend_ctx->fa.gmem_kernels.end()) {
+         return it->second;
+     }
++    if (backend_ctx->has_integer_dot) {
+ #ifdef GGML_OPENCL_EMBED_KERNELS
+-    const std::string kernel_src {
+-        #include "flash_attn_gmem.cl.h"
+-    };
++        const std::string kernel_src {
++            #include "flash_attn_gmem.cl.h"
++        };
+ #else
+-    const std::string kernel_src = read_file("flash_attn_gmem.cl");
++        const std::string kernel_src = read_file("flash_attn_gmem.cl");
+ #endif
+-    const std::string defines =
+-        " -DDK=" + std::to_string(dk) + " -DDV=" + std::to_string(dv) + " -DGQA=" + std::to_string(gqa) +
+-        " -DROWS=" + std::to_string(FA_GMEM_ROWS) + " -DNSG=" + std::to_string(FA_GMEM_NSG) +
+-        " -DSLOT=" + std::to_string(ggml_cl_fa_gmem_slot_words(dk, dv));
+-    return backend_ctx->fa.gmem_kernels[key] = ggml_cl_fa_gmem_build(backend_ctx, kernel_src, "kernel_flash_attn_gmem", defines, FA_GMEM_NSG*64);
++        const std::string defines =
++            " -DDK=" + std::to_string(dk) + " -DDV=" + std::to_string(dv) + " -DGQA=" + std::to_string(gqa) +
++            " -DROWS=" + std::to_string(FA_GMEM_ROWS) + " -DNSG=" + std::to_string(FA_GMEM_NSG) +
++            " -DSLOT=" + std::to_string(ggml_cl_fa_gmem_slot_words(dk, dv));
++        return backend_ctx->fa.gmem_kernels[key] = ggml_cl_fa_gmem_build(backend_ctx, kernel_src, "kernel_flash_attn_gmem", defines, FA_GMEM_NSG*64);
++    }
++    return nullptr;
+ }
+ 
+ static cl_kernel ggml_cl_fa_gmem_get_decode_kernel(ggml_backend_opencl_context * backend_ctx, int dk, int dv, int rows) {
+diff --git a/node_modules/llama.rn/vendor/llama.cpp/ggml/src/ggml-opencl/ops/mul_mat_adreno.cpp b/node_modules/llama.rn/vendor/llama.cpp/ggml/src/ggml-opencl/ops/mul_mat_adreno.cpp
+index c09b10e..dee4fe3 100644
+--- a/node_modules/llama.rn/vendor/llama.cpp/ggml/src/ggml-opencl/ops/mul_mat_adreno.cpp
++++ b/node_modules/llama.rn/vendor/llama.cpp/ggml/src/ggml-opencl/ops/mul_mat_adreno.cpp
+@@ -74,6 +74,9 @@ static cl_program ggml_cl_build_program_coopk(ggml_backend_opencl_context * back
+ }
+ 
+ static void load_cl_kernel_coopk_q4_0_bin_c8(ggml_backend_opencl_context * backend_ctx) {
++    if (!backend_ctx->has_integer_dot) {
++        return;
++    }
+ #ifdef GGML_OPENCL_EMBED_KERNELS
+     const std::string kernel_src {
+         #include "gemm_coopk_q4_0_q8_1_dp4a_bin_c8.cl.h"
+@@ -115,6 +118,9 @@ static void load_cl_kernel_coopk_q4_0_bin_c8(ggml_backend_opencl_context * backe
+ }
+ 
+ static void load_cl_kernel_coopk_q4_k_bin_c8(ggml_backend_opencl_context * backend_ctx) {
++    if (!backend_ctx->has_integer_dot) {
++        return;
++    }
+ #ifdef GGML_OPENCL_EMBED_KERNELS
+     const std::string kernel_src {
+         #include "gemm_coopk_q4_k_q8_1_dp4a_bin_c8.cl.h"
+@@ -155,6 +161,9 @@ static void load_cl_kernel_coopk_q4_k_bin_c8(ggml_backend_opencl_context * backe
+ }
+ 
+ static void load_cl_kernel_coopk_q6_k_bin_c8(ggml_backend_opencl_context * backend_ctx) {
++    if (!backend_ctx->has_integer_dot) {
++        return;
++    }
+ #ifdef GGML_OPENCL_EMBED_KERNELS
+     const std::string kernel_src {
+         #include "gemm_coopk_q6_k_q8_1_dp4a_bin_c8.cl.h"
+@@ -230,6 +239,9 @@ static void load_cl_kernel_coopk_tiled_c8(ggml_backend_opencl_context * backend_
+ }
+ 
+ static void load_cl_kernel_coopk_q4_k_tiled_c8(ggml_backend_opencl_context * backend_ctx) {
++    if (!backend_ctx->has_integer_dot) {
++        return;
++    }
+ #ifdef GGML_OPENCL_EMBED_KERNELS
+     const std::string kernel_src {
+         #include "gemm_coopk_q4_k_q8_1_dp4a_bin_c8.cl.h"
+@@ -243,6 +255,9 @@ static void load_cl_kernel_coopk_q4_k_tiled_c8(ggml_backend_opencl_context * bac
+ }
+ 
+ static void load_cl_kernel_coopk_q6_k_tiled_c8(ggml_backend_opencl_context * backend_ctx) {
++    if (!backend_ctx->has_integer_dot) {
++        return;
++    }
+ #ifdef GGML_OPENCL_EMBED_KERNELS
+     const std::string kernel_src {
+         #include "gemm_coopk_q6_k_q8_1_dp4a_bin_c8.cl.h"
+@@ -1105,7 +1120,7 @@ void ggml_cl_load_kernels_mul_mat_adreno(ggml_backend_opencl_context * backend_c
+     }
+ 
+     // gemm_noshuffle_q3_k_q8_1_dp4a
+-    {
++    if (backend_ctx->has_integer_dot) {
+ #ifdef GGML_OPENCL_EMBED_KERNELS
+         const std::string kernel_src {
+             #include "gemm_noshuffle_q3_k_q8_1_dp4a.cl.h"
+@@ -1155,7 +1170,7 @@ void ggml_cl_load_kernels_mul_mat_adreno(ggml_backend_opencl_context * backend_c
+ #endif
+ 
+     // gemm_noshuffle_q2_0_q8_1_dp4a
+-    {
++    if (backend_ctx->has_integer_dot) {
+ #ifdef GGML_OPENCL_EMBED_KERNELS
+         const std::string kernel_src {
+             #include "gemm_noshuffle_q2_0_q8_1_dp4a.cl.h"
+@@ -1227,7 +1242,7 @@ void ggml_cl_load_kernels_mul_mat_adreno(ggml_backend_opencl_context * backend_c
+     }
+ 
+     // gemm_noshuffle_iq2_s_q8_1_dp4a
+-    {
++    if (backend_ctx->has_integer_dot) {
+ #ifdef GGML_OPENCL_EMBED_KERNELS
+         const std::string kernel_src {
+             #include "gemm_noshuffle_iq2_s_q8_1_dp4a.cl.h"
+@@ -1245,7 +1260,7 @@ void ggml_cl_load_kernels_mul_mat_adreno(ggml_backend_opencl_context * backend_c
+     }
+ 
+     // gemm_noshuffle_iq2_xs_q8_1_dp4a
+-    {
++    if (backend_ctx->has_integer_dot) {
+ #ifdef GGML_OPENCL_EMBED_KERNELS
+         const std::string kernel_src {
+             #include "gemm_noshuffle_iq2_xs_q8_1_dp4a.cl.h"
+@@ -1263,7 +1278,7 @@ void ggml_cl_load_kernels_mul_mat_adreno(ggml_backend_opencl_context * backend_c
+     }
+ 
+     // gemm_noshuffle_iq2_xxs_q8_1_dp4a
+-    {
++    if (backend_ctx->has_integer_dot) {
+ #ifdef GGML_OPENCL_EMBED_KERNELS
+         const std::string kernel_src {
+             #include "gemm_noshuffle_iq2_xxs_q8_1_dp4a.cl.h"
+@@ -1488,7 +1503,7 @@ void ggml_cl_load_kernels_mul_mat_adreno(ggml_backend_opencl_context * backend_c
+     }
+ 
+     // gemm_noshuffle_iq1_s_q8_1_dp4a
+-    {
++    if (backend_ctx->has_integer_dot) {
+ #ifdef GGML_OPENCL_EMBED_KERNELS
+         const std::string kernel_src {
+             #include "gemm_noshuffle_iq1_s_q8_1_dp4a.cl.h"
+@@ -1575,7 +1590,7 @@ void ggml_cl_load_kernels_mul_mat_adreno(ggml_backend_opencl_context * backend_c
+     }
+ 
+     // gemm_noshuffle_iq1_m_q8_1_dp4a
+-    {
++    if (backend_ctx->has_integer_dot) {
+ #ifdef GGML_OPENCL_EMBED_KERNELS
+         const std::string kernel_src {
+             #include "gemm_noshuffle_iq1_m_q8_1_dp4a.cl.h"
+@@ -1643,7 +1658,7 @@ void ggml_cl_load_kernels_mul_mat_adreno(ggml_backend_opencl_context * backend_c
+     }
+ 
+     // gemm_noshuffle_iq3_s_q8_1_dp4a
+-    {
++    if (backend_ctx->has_integer_dot) {
+ #ifdef GGML_OPENCL_EMBED_KERNELS
+         const std::string kernel_src {
+             #include "gemm_noshuffle_iq3_s_q8_1_dp4a.cl.h"
+@@ -1730,7 +1745,7 @@ void ggml_cl_load_kernels_mul_mat_adreno(ggml_backend_opencl_context * backend_c
+     }
+ 
+     // gemm_noshuffle_iq3_xxs_q8_1_dp4a
+-    {
++    if (backend_ctx->has_integer_dot) {
+ #ifdef GGML_OPENCL_EMBED_KERNELS
+         const std::string kernel_src {
+             #include "gemm_noshuffle_iq3_xxs_q8_1_dp4a.cl.h"
+@@ -1817,7 +1832,7 @@ void ggml_cl_load_kernels_mul_mat_adreno(ggml_backend_opencl_context * backend_c
+     }
+ 
+     // gemm_noshuffle_iq4_xs_q8_1_dp4a
+-    {
++    if (backend_ctx->has_integer_dot) {
+ #ifdef GGML_OPENCL_EMBED_KERNELS
+         const std::string kernel_src {
+             #include "gemm_noshuffle_iq4_xs_q8_1_dp4a.cl.h"

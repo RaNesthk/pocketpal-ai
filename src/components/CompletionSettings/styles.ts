@@ -87,4 +87,19 @@ export const createStyles = (theme: Theme) =>
       marginTop: 2,
       marginBottom: 8,
     },
+    accordion: {
+      paddingHorizontal: 0,
+      backgroundColor: 'transparent',
+    },
+    accordionTitle: {
+      fontSize: 14,
+      color: theme.colors.secondary,
+    },
+    accordionContent: {
+      paddingTop: 8,
+    },
+    multilineInput: {
+      minHeight: 72,
+      textAlignVertical: 'top',
+    },
   });

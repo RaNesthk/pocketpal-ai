@@ -635,6 +635,77 @@ class ModelStore {
     });
   };
 
+  setContextInitParam = <K extends keyof ContextInitParams>(
+    key: K,
+    value: ContextInitParams[K],
+  ) => {
+    runInAction(() => {
+      const next = {...this.contextInitParams};
+      if (value === undefined) {
+        delete next[key];
+      } else {
+        next[key] = value;
+      }
+      this.contextInitParams = next;
+    });
+  };
+
+  resetAdvancedContextParams = () => {
+    const advancedKeys: Array<keyof ContextInitParams> = [
+      'n_threads_batch',
+      'cpu_mask',
+      'cpu_strict',
+      'no_kv_offload',
+      'no_op_offload',
+      'no_host',
+      'n_cpu_moe',
+      'split_mode',
+      'main_gpu',
+      'ctx_shift',
+      'swa_full',
+      'kv_unified',
+      'n_parallel',
+      'lazy_mode',
+      'state_cache_budget_mb',
+      'state_cache_max_checkpoints',
+      'n_cache_reuse',
+      'warmup',
+      'check_tensors',
+      'rope_scaling_type',
+      'rope_freq_base',
+      'rope_freq_scale',
+      'yarn_ext_factor',
+      'yarn_attn_factor',
+      'yarn_beta_fast',
+      'yarn_beta_slow',
+      'yarn_orig_ctx',
+      'grp_attn_n',
+      'grp_attn_w',
+      'lora',
+      'lora_scaled',
+      'lora_list',
+      'embedding',
+      'embd_normalize',
+      'pooling_type',
+      'attention_type',
+      'spec_type',
+      'spec_draft_n_max',
+      'spec_draft_n_min',
+      'spec_draft_p_min',
+      'spec_draft_p_split',
+    ];
+    runInAction(() => {
+      const next = {...this.contextInitParams};
+      for (const key of advancedKeys) {
+        delete next[key];
+      }
+      // Restore defaults for required-like fields used by core UI
+      next.kv_unified = true;
+      next.n_parallel = 1;
+      this.contextInitParams = next;
+    });
+  };
+
   /**
    * Get effective context initialization parameters with constraints applied
    * This is the unified method that replaces both getEffectiveBatchValues and getEffectiveInitSettings
@@ -678,46 +749,83 @@ class ModelStore {
     const flash_attn_type =
       this.contextInitParams.flash_attn_type ?? defaultFlashAttnType(mode);
 
+    const cip = this.contextInitParams;
+    const nonEmptyStr = (v?: string): string | undefined =>
+      v && v.trim().length > 0 ? v.trim() : undefined;
+
     // Build the params object, filtering out undefined values
     const params: Partial<Omit<ContextParams, 'model'>> = {
       n_ctx: effectiveContext,
       n_batch: effectiveBatch,
       n_ubatch: effectiveUBatch,
-      n_threads: this.contextInitParams.n_threads,
+      n_threads: cip.n_threads,
+      n_threads_batch: cip.n_threads_batch,
+      cpu_mask: nonEmptyStr(cip.cpu_mask),
+      cpu_strict: cip.cpu_strict,
       flash_attn_type, // NEW: replaces flash_attn boolean
-      cache_type_k: this.contextInitParams.cache_type_k,
-      cache_type_v: this.contextInitParams.cache_type_v,
-      n_gpu_layers: this.contextInitParams.n_gpu_layers ?? 99,
-      devices: this.contextInitParams.devices?.slice(),
-      kv_unified: this.contextInitParams.kv_unified ?? true, // NEW (default true!)
-      n_parallel: this.contextInitParams.n_parallel ?? 1, // NEW (1 for blocking mode only)
-      use_mlock: this.contextInitParams.use_mlock,
+      cache_type_k: cip.cache_type_k,
+      cache_type_v: cip.cache_type_v,
+      n_gpu_layers: cip.n_gpu_layers ?? 99,
+      devices: cip.devices?.slice(),
+      no_kv_offload: cip.no_kv_offload,
+      no_op_offload: cip.no_op_offload,
+      no_host: cip.no_host,
+      n_cpu_moe: cip.n_cpu_moe,
+      split_mode: cip.split_mode,
+      main_gpu: cip.main_gpu,
+      kv_unified: cip.kv_unified ?? true, // NEW (default true!)
+      n_parallel: cip.n_parallel ?? 1, // NEW (1 for blocking mode only)
+      ctx_shift: cip.ctx_shift,
+      swa_full: cip.swa_full,
+      use_mlock: cip.use_mlock,
       use_mmap: effectiveUseMmap,
-      no_extra_bufts: this.contextInitParams.no_extra_bufts,
-      lazy_mode: LOAD_LAZY_MODE,
-      state_cache_budget_mb: stateCacheBudgetMb(this.deviceTier),
+      no_extra_bufts: cip.no_extra_bufts,
+      lazy_mode: cip.lazy_mode ?? LOAD_LAZY_MODE,
+      state_cache_budget_mb:
+        cip.state_cache_budget_mb ?? stateCacheBudgetMb(this.deviceTier),
+      state_cache_max_checkpoints: cip.state_cache_max_checkpoints,
+      n_cache_reuse: cip.n_cache_reuse,
+      warmup: cip.warmup,
+      check_tensors: cip.check_tensors,
+      rope_scaling_type: cip.rope_scaling_type,
+      rope_freq_base: cip.rope_freq_base,
+      rope_freq_scale: cip.rope_freq_scale,
+      yarn_ext_factor: cip.yarn_ext_factor,
+      yarn_attn_factor: cip.yarn_attn_factor,
+      yarn_beta_fast: cip.yarn_beta_fast,
+      yarn_beta_slow: cip.yarn_beta_slow,
+      yarn_orig_ctx: cip.yarn_orig_ctx,
+      grp_attn_n: cip.grp_attn_n,
+      grp_attn_w: cip.grp_attn_w,
+      lora: nonEmptyStr(cip.lora),
+      lora_scaled: nonEmptyStr(cip.lora) ? cip.lora_scaled : undefined,
+      lora_list:
+        cip.lora_list && cip.lora_list.length > 0 ? cip.lora_list : undefined,
+      embedding: cip.embedding,
+      embd_normalize: cip.embd_normalize,
+      pooling_type: cip.pooling_type,
+      attention_type: cip.attention_type,
     };
 
     if (speculative) {
       // llama.rn's speculative type set stays empty without spec_type — nothing engages.
-      params.spec_type = 'draft-mtp';
+      params.spec_type = cip.spec_type ?? 'draft-mtp';
 
       // llama.rn throws on spec_draft_n_max <= 0 with DRAFT_MTP.
       params.spec_draft_n_max =
-        this.contextInitParams.spec_draft_n_max !== undefined
-          ? Math.max(1, this.contextInitParams.spec_draft_n_max)
+        cip.spec_draft_n_max !== undefined
+          ? Math.max(1, cip.spec_draft_n_max)
           : undefined;
-      params.spec_draft_n_min = this.contextInitParams.spec_draft_n_min;
-      params.spec_draft_p_min = this.contextInitParams.spec_draft_p_min;
-      params.spec_draft_p_split = this.contextInitParams.spec_draft_p_split;
+      params.spec_draft_n_min = cip.spec_draft_n_min;
+      params.spec_draft_p_min = cip.spec_draft_p_min;
+      params.spec_draft_p_split = cip.spec_draft_p_split;
 
       const cacheDefaults = draftCacheDefaults(mode, flash_attn_type === 'on');
       params.spec_draft_cache_type_k =
-        this.contextInitParams.spec_draft_cache_type_k ?? cacheDefaults.k;
+        cip.spec_draft_cache_type_k ?? cacheDefaults.k;
       // With flash attention explicitly off a quantized draft V cache can
       // never load (llama.cpp hard-refuses it) — clamp even an explicit pick.
-      const draftV =
-        this.contextInitParams.spec_draft_cache_type_v ?? cacheDefaults.v;
+      const draftV = cip.spec_draft_cache_type_v ?? cacheDefaults.v;
       params.spec_draft_cache_type_v =
         flash_attn_type === 'off' && draftV !== CacheType.F16
           ? CacheType.F16
@@ -726,11 +834,9 @@ class ModelStore {
       if (draftConfig?.mode === 'paired') {
         params.model_draft = draftConfig.resolvedDraftPath;
         params.is_model_draft_asset = false;
-        params.spec_draft_n_gpu_layers =
-          this.contextInitParams.spec_draft_n_gpu_layers ?? 99;
+        params.spec_draft_n_gpu_layers = cip.spec_draft_n_gpu_layers ?? 99;
       } else {
-        params.spec_draft_n_gpu_layers =
-          this.contextInitParams.spec_draft_n_gpu_layers;
+        params.spec_draft_n_gpu_layers = cip.spec_draft_n_gpu_layers;
       }
     }
 
@@ -2865,7 +2971,9 @@ class ModelStore {
   get memoryEstimateSettings(): MemoryEstimateSettings {
     return {
       ...this.contextInitParams,
-      state_cache_budget_mb: stateCacheBudgetMb(this.deviceTier),
+      state_cache_budget_mb:
+        this.contextInitParams.state_cache_budget_mb ??
+        stateCacheBudgetMb(this.deviceTier),
     };
   }
 

@@ -21,6 +21,8 @@ export interface GpuCapabilities {
     hasAdreno?: boolean;
     hasI8mm?: boolean;
     hasDotProd?: boolean;
+    supportsOpenCL?: boolean;
+    supportsVulkan?: boolean;
     iosVersion?: number;
     isSimulator?: boolean;
   };
@@ -52,7 +54,7 @@ export interface CpuInfo {
  *
  * Requirements:
  * - iOS: Requires iOS 18 or higher for Metal acceleration
- * - Android: Requires Adreno GPU + i8mm CPU feature + dotprod CPU feature for OpenCL
+ * - Android: Requires Adreno GPU + i8mm + dotprod for OpenCL, or Vulkan 1.2 + dotprod for Vulkan
  *
  * @returns Promise<GpuCapabilities> GPU support status and details
  */
@@ -82,7 +84,7 @@ export async function checkGpuSupport(): Promise<GpuCapabilities> {
       },
     };
   } else if (Platform.OS === 'android') {
-    // Android requires Adreno GPU + i8mm + dotprod CPU features for OpenCL
+    // Android: OpenCL (Adreno + i8mm + dotprod) or Vulkan (Vulkan 1.2 + dotprod)
     try {
       const [gpuInfo, cpuInfo] = await Promise.all([
         NativeHardwareInfo.getGPUInfo(),
@@ -93,8 +95,9 @@ export async function checkGpuSupport(): Promise<GpuCapabilities> {
       const hasI8mm = cpuInfo.hasI8mm ?? false;
       const hasDotProd = cpuInfo.hasDotProd ?? false;
 
-      // All three conditions must be met for OpenCL support
-      const isSupported = hasAdreno && hasI8mm && hasDotProd;
+      const supportsOpenCL = hasAdreno && hasI8mm && hasDotProd;
+      const supportsVulkan = (gpuInfo.supportsVulkan ?? false) && hasDotProd;
+      const isSupported = supportsOpenCL || supportsVulkan;
 
       let reason: GpuCapabilities['reason'];
       if (!isSupported) {
@@ -114,6 +117,8 @@ export async function checkGpuSupport(): Promise<GpuCapabilities> {
           hasAdreno,
           hasI8mm,
           hasDotProd,
+          supportsOpenCL,
+          supportsVulkan,
         },
       };
     } catch (error) {

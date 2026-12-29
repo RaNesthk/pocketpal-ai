@@ -814,6 +814,7 @@ export interface LegacyContextInitParams {
   flash_attn: boolean;
   cache_type_k:
     | 'f16'
+    | 'bf16'
     | 'f32'
     | 'q8_0'
     | 'q4_0'
@@ -823,6 +824,7 @@ export interface LegacyContextInitParams {
     | 'q5_1';
   cache_type_v:
     | 'f16'
+    | 'bf16'
     | 'f32'
     | 'q8_0'
     | 'q4_0'
@@ -901,12 +903,15 @@ export type DeviceInfo = {
     hasMali: boolean;
     hasPowerVR: boolean;
     supportsOpenCL: boolean; // Note: On Android, this only checks for Adreno GPU. Full OpenCL support also requires i8mm and dotprod CPU features.
+    supportsVulkan?: boolean;
+    vulkanApiVersion?: number;
     gpuType: string;
   };
 };
 
 export enum CacheType {
   F16 = 'f16',
+  BF16 = 'bf16',
   F32 = 'f32',
   Q8_0 = 'q8_0',
   Q4_0 = 'q4_0',

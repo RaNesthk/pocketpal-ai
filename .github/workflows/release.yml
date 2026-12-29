@@ -35,6 +35,7 @@ jobs:
       # android/gradle.properties sets rnllamaBuildFromSource, and a subproject's
       # value beats the root project's, so only an environment property or -P wins.
       ORG_GRADLE_PROJECT_rnllamaBuildFromSource: 'true'
+      ORG_GRADLE_PROJECT_rnllamaVulkan: 'true'
       # From-source builds ignore llama.rn's downloaded jniLibs, and this job
       # builds no iOS target, so the postinstall download has nothing to supply.
       # The DSP libraries under bin/ are tarball content and arrive regardless.
